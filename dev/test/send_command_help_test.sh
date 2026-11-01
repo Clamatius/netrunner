@@ -221,15 +221,26 @@ assert_entry() {
     fi
 }
 
-# The nine measured by an anchored census over the dispatcher's arm labels.
-# `concede` is deliberately NOT here: it is held pending #279's decision on side
-# detection (documenting it would advertise an unconfirmed, irreversible
-# game-ender whose no-side form silently prints help). If #279 is decided and
-# concede gets an entry, add it to this list.
+# The nine measured by an anchored census over the dispatcher's arm labels,
+# plus `concede`.
+#
+# `concede` was held out of this list on purpose, pending #279's decision on
+# side detection: documenting it would have advertised an unconfirmed,
+# irreversible game-ender whose no-side form silently printed help. #279 is
+# closed and merged, so the no-side form now refuses and sends nothing — and
+# the arm itself now requires --force (pinned by concede_confirm_test.sh), so
+# the "unconfirmed" half is retired rather than ignored. It was the LAST
+# dispatcher arm with no entry in any view; the census below is what keeps it
+# the last one.
 for c in status-compact board-compact hand-text log-compact \
-         game-over-status 'game-over?' peer-status bot-status change; do
+         game-over-status 'game-over?' peer-status bot-status change concede; do
     assert_entry "$c"
 done
+# The entry has to carry the flag, or the documentation and the gate can drift:
+# an entry that says "forfeit the game" without saying --force sends a seat to
+# a command that will refuse it, which is the misleading-output class again.
+cc="$("$SEND_CMD" corp help concede 2>&1)"
+assert_contains "help concede" "$cc" "--force"
 # `help` itself: the discovery verb denied its own name ("No help entry for
 # 'help'"), which is the misleading-output class this change exists to remove.
 #
@@ -240,6 +251,121 @@ done
 # its own text.
 assert_entry help
 assert_contains "full help" "$full" "Your side's commands"
+
+echo
+echo "Every dispatcher arm has an entry in some view (#280 census)"
+# #280 asked for exactly this and said why: "help is prose and the dispatcher is
+# code, so a new arm documents itself only if someone remembers". The nine
+# assert_entry lines above pin the nine that were FOUND missing; this pins the
+# relation, so the NEXT one cannot ship silently.
+#
+# Deliberately NO pinned arm COUNT. #260 (a leading-paren case label bash
+# accepts slips all three #255 guards), #263 (the 99 denominator counts --help
+# and -h as commands, so every count-derived claim has the wrong one) and #264
+# are all open against exactly that kind of number. This guard asserts a
+# RELATION — every extracted arm has an entry — which needs no denominator to
+# be true, and a count would add a second thing to keep right without making
+# the relation any truer.
+#
+# What a bad extractor does here matters: under-capturing makes the guard go
+# BLIND, not red (#260's shape). So the extractor tolerates the leading paren,
+# and the sentinels below assert it actually reached the dispatcher.
+
+# Arms of the MAIN dispatcher. There are two `case "$COMMAND" in` statements —
+# the first is the small no-REPL pre-dispatch (help / peer-status /
+# clear-heartbeats / *) — so anchor on the LAST one. `    (label)` is accepted
+# as well as `    label)`, and a trailing comment is allowed.
+dispatcher_arms() {
+    local src="$1" start
+    start="$(grep -n '^case "\$COMMAND" in$' "$src" | tail -1 | cut -d: -f1)"
+    [[ -n "$start" ]] || return 1
+    tail -n "+$start" "$src" \
+        | grep -E '^    \(?[a-zA-Z*][a-zA-Z0-9?|_*-]*\)[[:space:]]*(#.*)?$' \
+        | sed -E 's/^    \(?//; s/\)[[:space:]]*(#.*)?$//' \
+        | tr '|' '\n' | sort -u
+}
+
+if ! arms="$(dispatcher_arms "$SEND_CMD")" || [[ -z "$arms" ]]; then
+    fail "arm-census" "could not extract the dispatcher's arms — the census below would be vacuously green"
+    arms=""
+fi
+
+# The extractor must have REACHED the dispatcher and parsed its awkward labels.
+# Without this, a regex that matches nothing makes every assertion below pass.
+# `*` is the dispatcher's LAST arm, so finding it proves we read to the end;
+# `game-over?` is the label that breaks a pattern-based matcher; `concede` is
+# this round's subject; the rest span the --full and --dev views.
+for sentinel in concede 'game-over?' help run wait nuke-state 'bot-loop' '*'; do
+    if grep -qxF -- "$sentinel" <<<"$arms"; then
+        pass "arm extractor sees: $sentinel"
+    else
+        fail "arm extractor MISSED $sentinel — the census is blind, not clean"
+    fi
+done
+
+# Deliberately hidden, with the reason. This is the allowlist #280 asked for:
+# "the honest place to record 'hidden on purpose', which is currently
+# indistinguishable from 'forgotten'".
+#
+#   *        the default arm (unknown command) — not a command name at all
+#   --help   flag spellings of the `help` arm. That arm has its own entry under
+#   -h       the name `help`, which assert_entry pins above; documenting the two
+#            flag spellings separately would say nothing new. (This is the pair
+#            #263 reports as inflating the 99 count.)
+HIDDEN_ARMS=('*' '--help' '-h')
+
+# An exemption for an arm that no longer exists excuses nothing and hides the
+# next rename, so require each one to still BE an arm.
+for h in "${HIDDEN_ARMS[@]}"; do
+    if grep -qxF -- "$h" <<<"$arms"; then
+        pass "hidden-arm allowlist entry is still an arm: $h"
+    else
+        fail "allowlist exempts '$h', which is no longer a dispatcher arm — stale exemption"
+    fi
+done
+
+undocumented=""
+while IFS= read -r arm; do
+    [[ -n "$arm" ]] || continue
+    skip=""
+    for h in "${HIDDEN_ARMS[@]}"; do [[ "$arm" == "$h" ]] && skip=1 && break; done
+    [[ -n "$skip" ]] && continue
+    has_entry "$arm" "$all_views" || undocumented="$undocumented $arm"
+done <<<"$arms"
+
+if [[ -n "$undocumented" ]]; then
+    fail "arm census: dispatcher arms with no entry in ANY view:$undocumented"
+else
+    pass "every dispatcher arm outside the allowlist has an entry in some view"
+fi
+
+# Second relation, cross-checking the first — "appears in some view" is NOT the
+# same claim as "a seat can look it up". `help <cmd>` reads show_help_full then
+# show_help_dev and never the COMPACT view, so an arm documented only in
+# compact satisfies the census above and is still DENIED on the route a seat is
+# told to use. That is not hypothetical: peer-status was in exactly that state,
+# and the --full entry added for it exists for this reason alone.
+#
+# Two structural features rather than one, because a single census can be
+# satisfied while the capability stays undiscoverable (#204). Costs ~2s for the
+# whole sweep, measured — one subprocess per arm, and the route has no
+# cheaper seam.
+route_denied=""
+while IFS= read -r arm; do
+    [[ -n "$arm" ]] || continue
+    skip=""
+    for h in "${HIDDEN_ARMS[@]}"; do [[ "$arm" == "$h" ]] && skip=1 && break; done
+    [[ -n "$skip" ]] && continue
+    if [[ "$("$SEND_CMD" corp help "$arm" 2>&1)" == *"No help entry"* ]]; then
+        route_denied="$route_denied $arm"
+    fi
+done <<<"$arms"
+
+if [[ -n "$route_denied" ]]; then
+    fail "help <command> denies dispatcher arms (documented only in compact, or not at all):$route_denied"
+else
+    pass "every dispatcher arm outside the allowlist resolves via help <command>"
+fi
 
 echo
 echo "Run flags (#281): each has its OWN entry line in a Flags section"
@@ -348,8 +474,11 @@ for label_out in "help rez:$full_hit" "help nuke-state:$dev_hit" "help no-such-c
     lbl="${label_out%%:*}"; body="${label_out#*:}"
     # Widened: the first version banned 'every command' and 'documents every
     # one', and my own replacement wording 'documents every PLAYER command' slid
-    # straight past it — still a completeness claim, still false (concede is a
-    # player command held out of --full). Ban the claim shape, not one phrasing.
+    # straight past it — still a completeness claim, still false at the time
+    # (`concede` was a player command held out of --full). `concede` is
+    # documented now, but the ban stays: --full still excludes every --dev
+    # command, so a totality claim beside it is false for that set alone.
+    # Ban the claim shape, not one phrasing.
     if grep -qiE 'every ([a-z]+ )?command|documents every|all of them' <<<"$body"; then
         fail "$lbl: trailer still claims --full documents every command"
     else
