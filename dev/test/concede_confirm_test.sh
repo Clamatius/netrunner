@@ -124,6 +124,28 @@ else
     ok "extra-arg"
 fi
 
+echo "--- the refusal does not expand caller-supplied escapes ---"
+# error() is `echo -e`, so interpolating the caller's argv into the message turns
+# a backslash escape in that argv into real control bytes. The first draft of the
+# extra-argument refusal echoed `$*` and did exactly that (od -c showed a live
+# ESC). #282 is the same class for display commands. The refusal now reports a
+# COUNT, not the text; assert that no ESC reaches the output, and that the
+# argument's own text is not echoed either.
+# NOTE a bare "contains ESC" check is WRONG here and was tried first: error()
+# wraps its own message in $RED/$NC, so the output always holds control bytes of
+# its own. The discriminator has to be the CALLER's payload — its literal text
+# and the specific sequence it smuggled — not the presence of an escape.
+run corp concede --force "$(printf 'A\033[31mPAYLOAD')"
+if [[ "$CODE" -eq 0 ]]; then
+    fail "escape-arg" "exited 0 — the extra argument was accepted"
+elif [[ "$OUT" == *PAYLOAD* ]]; then
+    fail "escape-arg" "the caller's argv was echoed back into the refusal: $OUT"
+elif [[ "$OUT" == *'[31m'* ]]; then
+    fail "escape-arg" "the caller's escape sequence reached the output"
+else
+    ok "escape-arg"
+fi
+
 echo "--- WITH --force it still concedes (differential control) ---"
 # Without this, every assertion above is satisfied by an arm that refuses
 # unconditionally — which would be a worse bug than the one being fixed, and

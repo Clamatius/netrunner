@@ -652,7 +652,10 @@ ${GREEN}Basic Actions:${NC}
   end-turn [--force] - End your turn (requires --force if clicks remain)
   smart-end-turn  - Auto-end turn if safe (checks prompts, clicks, EOT triggers)
   concede --force - Forfeit the game IMMEDIATELY: you lose, your opponent is
-                    awarded the win, and the log records '<side> concedes'.
+                    awarded the win, and the log records '<your username>
+                    concedes.' — the USERNAME ('ai-corp' / 'ai-runner' by
+                    default), not the side, so a scrape for 'corp concedes'
+                    holds only while the username ends in the side word.
                     --force is required; there is no confirmation prompt, and
                     without the flag nothing is sent. This seat cannot undo it
                     (the engine's only reversal needs BOTH players to send the
@@ -2370,8 +2373,16 @@ case "$COMMAND" in
         shift
         # An unknown trailing argument means the caller is not sending what they
         # think they are. Refuse rather than concede and ignore it.
+        #
+        # The argv is deliberately NOT echoed back. error() is `echo -e`, so a
+        # backslash escape in the caller's own argument would be expanded into
+        # real control bytes — verified with od -c, `\033[31m` emerged as an ESC.
+        # That is #282's class (a display command's error text keeps its bytes),
+        # and the right fix is not to teach error() printf: ~100 callers use it
+        # and several rely on \n for multi-line usage text. The caller knows what
+        # it typed, so the count is enough to say what was wrong.
         if [[ $# -gt 0 ]]; then
-            error "concede takes no arguments after --force (got: $*). Nothing was sent."
+            error "concede takes no arguments after --force ($# extra given). Nothing was sent."
         fi
         ensure_connection
         info "Conceding game..."

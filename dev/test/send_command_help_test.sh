@@ -176,6 +176,18 @@ assert_contains "help no-such-command" "$nope" "No help entry for 'no-such-comma
 # Changed deliberately, not quietly (#283).
 assert_contains "help no-such-command" "$nope" "help --full"
 assert_contains "help no-such-command" "$nope" "help --dev"
+# And the sentence that USED to trail it must stay gone. "Some dispatcher
+# commands have no entry yet." was true only while `concede` was held out of
+# help (#280); the census below now requires every arm to keep an entry, so the
+# sentence is a false claim about state. Two review seats found that I had
+# removed it with nothing pinning it: restoring it left the suite green, because
+# the source guard further down bans only TOTALITY words and this one
+# UNDERSTATES. An absence assertion is the only thing that can see it.
+if grep -qiE 'no entry yet|some (dispatcher )?commands (have|lack)' <<<"$nope"; then
+    fail "the miss message claims some dispatcher commands have no entry; the census requires that they all do"
+else
+    pass "miss message makes no 'some commands have no entry' claim"
+fi
 
 # ── #280 / #281 / #283: discoverability ──────────────────────────────────────
 #
@@ -241,6 +253,21 @@ done
 # a command that will refuse it, which is the misleading-output class again.
 cc="$("$SEND_CMD" corp help concede 2>&1)"
 assert_contains "help concede" "$cc" "--force"
+# The entry's factual claim about the LOG, pinned because it shipped wrong once.
+# The first draft said the log records '<side> concedes'. It does not: system-msg
+# is `(str username " " text ".")` (src/clj/game/core/say.clj:94-95), so the line
+# carries the USERNAME and a trailing period — `ai-corp` by default
+# (dev/start-ai-client-repl.sh:35). A review seat caught it against source.
+# This matters downstream: dev/orchestrator/extract-results.sh greps for
+# 'corp concedes', which matches only because the default username ends in the
+# side word. Ban the wrong claim and require the right one, so a prose "tidy-up"
+# cannot quietly reinstate it.
+if grep -qF "'<side> concedes'" <<<"$cc"; then
+    fail "help concede claims the log records '<side> concedes'; system-msg writes the USERNAME"
+else
+    pass "help concede does not claim the log carries the side"
+fi
+assert_contains "help concede" "$cc" "username"
 # `help` itself: the discovery verb denied its own name ("No help entry for
 # 'help'"), which is the misleading-output class this change exists to remove.
 #
@@ -254,6 +281,14 @@ assert_contains "full help" "$full" "Your side's commands"
 
 echo
 echo "Every dispatcher arm has an entry in some view (#280 census)"
+# DOCUMENTED LIMIT (review seat, MINOR, confirmed and not fixed): if this whole
+# block is dropped — a bad conflict resolution, say — the suite goes green at
+# 70/0 and every later arm ships undocumented with no coverage. That is the
+# universal property of a deleted assertion, and test_registration_test.sh
+# guards clj NAMESPACE registration, not a block inside a shell test. A
+# block-presence guard would be a new mechanism for a MINOR, so it is written
+# down here instead: if you are resolving a conflict in this file, the census
+# and the route sweep below are load-bearing for #280.
 # #280 asked for exactly this and said why: "help is prose and the dispatcher is
 # code, so a new arm documents itself only if someone remembers". The nine
 # assert_entry lines above pin the nine that were FOUND missing; this pins the
@@ -275,11 +310,16 @@ echo "Every dispatcher arm has an entry in some view (#280 census)"
 # the first is the small no-REPL pre-dispatch (help / peer-status /
 # clear-heartbeats / *) — so anchor on the LAST one. `    (label)` is accepted
 # as well as `    label)`, and a trailing comment is allowed.
+CASE_START="$(grep -n '^case "\$COMMAND" in$' "$SEND_CMD" | tail -1 | cut -d: -f1)"
+CASE_END="$(awk -v s="$CASE_START" 'NR>s && /^esac/ {print NR; exit}' "$SEND_CMD")"
+
+# Bounded to the dispatcher's own `esac`. `esac` happens to be the last line of
+# the file today, so bounding changes nothing now (99 arms either way, checked)
+# — but an unbounded scan would silently adopt the arms of any case statement
+# added after it.
 dispatcher_arms() {
-    local src="$1" start
-    start="$(grep -n '^case "\$COMMAND" in$' "$src" | tail -1 | cut -d: -f1)"
-    [[ -n "$start" ]] || return 1
-    tail -n "+$start" "$src" \
+    [[ -n "$CASE_START" && -n "$CASE_END" ]] || return 1
+    awk -v s="$CASE_START" -v e="$CASE_END" 'NR>s && NR<e' "$SEND_CMD" \
         | grep -E '^    \(?[a-zA-Z*][a-zA-Z0-9?|_*-]*\)[[:space:]]*(#.*)?$' \
         | sed -E 's/^    \(?//; s/\)[[:space:]]*(#.*)?$//' \
         | tr '|' '\n' | sort -u
@@ -302,6 +342,38 @@ for sentinel in concede 'game-over?' help run wait nuke-state 'bot-loop' '*'; do
         fail "arm extractor MISSED $sentinel — the census is blind, not clean"
     fi
 done
+
+# A spelling the extractor cannot READ makes the census go BLIND, not red —
+# #260's shape, and the defect both review seats found in this guard's first
+# draft. Four valid bash spellings were invisible to the regex above:
+#
+#     oneliner-arm) echo hi ;;          (the `)` is not at end of line)
+#     --dry-run)                        (charset starts at [a-zA-Z*])
+#     'quoted-arm')                     (leading quote)
+#     novel-arm | another-arm)          (spaces around the pipe)
+#
+# bash dispatches all four, and `send_command corp oneliner-arm` was verified to
+# run. The fix is NOT a wider regex. send_command_timeout_test.sh:514-560
+# records three rounds of widening this very parser before deleting it in favour
+# of an over-inclusive scan plus a dispatcher probe — this repo's "three rounds
+# means the plan is wrong" signal. Rather than write a fourth parser, REFUSE the
+# non-canonical spelling: all 99 arms in the dispatcher today are `    label)`
+# alone on their line, and the loose-minus-strict difference is currently 0, so
+# any deviation is a loud failure naming the line.
+#
+# If the dispatcher ever genuinely needs another spelling, the answer is to
+# adopt the timeout test's probe (over-inclusive scan, then ask the dispatcher
+# itself via its `Unknown command` arm) — not to widen this regex.
+noncanonical="$(awk -v s="$CASE_START" -v e="$CASE_END" 'NR>s && NR<e' "$SEND_CMD" \
+                | grep -vE '^[[:space:]]*#' \
+                | grep -E '^    [^[:space:]].*\)' \
+                | grep -vE '^    \(?[a-zA-Z*][a-zA-Z0-9?|_*-]*\)[[:space:]]*(#.*)?$' || true)"
+if [[ -n "$noncanonical" ]]; then
+    fail "dispatcher arm(s) the census extractor cannot read — spell each as '    label)' alone on its line:"
+    sed 's/^/      /' <<<"$noncanonical"
+else
+    pass "every dispatcher arm uses the one spelling the census extractor reads"
+fi
 
 # Deliberately hidden, with the reason. This is the allowlist #280 asked for:
 # "the honest place to record 'hidden on purpose', which is currently
@@ -356,7 +428,14 @@ while IFS= read -r arm; do
     skip=""
     for h in "${HIDDEN_ARMS[@]}"; do [[ "$arm" == "$h" ]] && skip=1 && break; done
     [[ -n "$skip" ]] && continue
-    if [[ "$("$SEND_CMD" corp help "$arm" 2>&1)" == *"No help entry"* ]]; then
+    # "Not the miss message" is NOT the same as "an entry came back": empty
+    # output with exit 0 would have counted as resolved (review seat, MAJOR).
+    # No arm renders empty today — I swept all 99 — so this is closing a hole
+    # in the assertion rather than a live bug. Strip the trailer lines, which
+    # every hit prints, and require something left.
+    route_out="$("$SEND_CMD" corp help "$arm" 2>&1)"
+    route_body="$(grep -vE '^\(|^[[:space:]]*$' <<<"$route_out" || true)"
+    if [[ "$route_out" == *"No help entry"* || -z "${route_body//[[:space:]]/}" ]]; then
         route_denied="$route_denied $arm"
     fi
 done <<<"$arms"
