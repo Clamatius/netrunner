@@ -10,15 +10,22 @@
 # against half of the recorded reason, so the arm now requires --force.
 #
 # What the engine does with it, so the help entry's claims can be checked
-# against source rather than belief (src/clj/game/core/winning.clj:67):
+# against source rather than belief (src/clj/game/core/winning.clj:67-72):
 #
 #     (system-msg state side "concedes")
 #     (win state (if (= side :corp) :runner :corp) "Concede")
 #
 # The opponent is awarded the win with reason "Concede". There is no un-concede:
 # the engine's only reversal is `clear-win`, reachable solely as the chat
-# command `/clear-win` (commands.clj:508) and requiring BOTH sides to send it
-# (winning.clj:73). So from one seat alone it cannot be taken back.
+# command `/clear-win` (commands.clj:508) and firing only when BOTH sides have
+# sent it (winning.clj:78). So from one seat alone it cannot be taken back.
+#
+# NOTE what `system-msg` actually renders, because the help entry got this wrong
+# first time round: it is (str username " " text ".") (say.clj:94-95), so the
+# log line is "<username> concedes." — the USERNAME and a trailing period, not
+# the side. AI_USERNAME defaults to "ai-$CLIENT_NAME"
+# (dev/start-ai-client-repl.sh:35), which is the only reason
+# dev/orchestrator/extract-results.sh's grep for "corp concedes" matches.
 #
 # The gate must sit BEFORE ensure_connection, so a refusal sends nothing at all
 # — not even the connection probe. The "nothing sent" assertions below are what

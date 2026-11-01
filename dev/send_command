@@ -2357,12 +2357,23 @@ case "$COMMAND" in
         # ordering — ensure_connection is itself a caller.
         #
         # Why a flag at all: concede forfeits the game outright. The engine logs
-        # "<side> concedes" and awards the win to the OPPONENT with reason
-        # "Concede" (game/core/winning.clj:67). This seat cannot take it back —
-        # the engine's only reversal is clear-win, reachable solely as the chat
+        # "<username> concedes." — the USERNAME, not the side, because system-msg
+        # is (str username " " text ".") (game/core/say.clj:94-95) — and awards
+        # the win to the OPPONENT with reason "Concede"
+        # (game/core/winning.clj:67-72). This seat cannot take it back — the
+        # engine's only reversal is clear-win, reachable solely as the chat
         # command /clear-win (game/core/commands.clj:508) and requiring BOTH
-        # sides to send it (winning.clj:73). Same house style as
-        # `end-turn --force`, for a worse consequence.
+        # sides to send it. Same house style as `end-turn --force`, for a worse
+        # consequence.
+        #
+        # The username detail is load-bearing downstream:
+        # dev/orchestrator/extract-results.sh greps for "corp concedes" and
+        # matches only because AI_USERNAME defaults to "ai-$CLIENT_NAME"
+        # (dev/start-ai-client-repl.sh:35). Override that and the scrape breaks.
+        #
+        # This comment said "<side> concedes" and cited winning.clj:67 until a
+        # review seat caught it: the help entry had been corrected and its
+        # sibling here had not.
         #
         # It was also the last dispatcher arm with no help entry, held out of
         # help precisely because it was unconfirmed (#280). It has one now, so
