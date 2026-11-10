@@ -1,4 +1,4 @@
-.PHONY: test test-shell test-behavioral check check-full clean reset resume status help compile-deps watch-corp watch-runner
+.PHONY: test test-one test-shell test-behavioral check check-full clean reset resume status help compile-deps watch-corp watch-runner
 
 # Default target
 help:
@@ -8,6 +8,10 @@ help:
 	@echo "                       (~1s with REPL+bb; cold start ~20s warm cache,"
 	@echo "                        ~85s uncached — always cold in a worktree)"
 	@echo "  make test          - Run unit tests (~2s)"
+	@echo "  make test-one T=ns/test-name"
+	@echo "                     - Rerun ONE test. Use this, NOT lein's printed"
+	@echo "                       hint: \`lein test :only ns/name\` runs 0 tests"
+	@echo "                       and exits 0 for every dev/test namespace (#316)"
 	@echo "  make verify        - check + test + test-shell"
 	@echo ""
 	@echo "  make reset         - Fresh game (bounce REPLs, new game)"
@@ -91,6 +95,48 @@ test:
 	  web.replay-share-test
 
 # Run shell-level tests (fast, no REPL/server needed) — e.g. send_command output filters
+# Rerun ONE test, in the form that cannot go green empty (#316).
+#
+# lein's reporter prints `lein test :only <ns>/<name>` as the rerun hint when a
+# test fails. For every namespace under dev/test that command runs 0 tests and
+# exits 0: `:only ns/var` is an argument to the SELECTOR, not a namespace, so
+# with no namespace named lein scans :test-paths (project.clj:9), which does not
+# include dev/test (that is in the :dev profile's :source-paths). The selector
+# matches nothing and lein reports `lein test user` / `Ran 0 tests` / exit 0.
+# Copying lein's own hint to confirm a fix "confirms" anything.
+#
+# Naming the namespace is necessary and NOT sufficient: a misspelled test name
+# runs 0 tests and exits 0 too. So this target does both — names the namespace,
+# and fails when the run was empty. Its own green cannot be empty.
+#
+# Guarded by dev/test/make_test_one_test.sh.
+test-one:
+	@if [ -z "$(T)" ]; then \
+	  echo "usage: make test-one T=<namespace>/<test-name>"; \
+	  echo "   eg: make test-one T=ai-basic-actions-test/test-end-turn-waits-for-the-engine"; \
+	  exit 2; \
+	fi
+	@case "$(T)" in \
+	  */*) ;; \
+	  *) echo "error: T must be <namespace>/<test-name>, got '$(T)'"; \
+	     echo "usage: make test-one T=<namespace>/<test-name>"; \
+	     exit 2 ;; \
+	esac
+	@ns=`echo "$(T)" | cut -d/ -f1`; \
+	  log=`mktemp`; \
+	  trap 'rm -f "$$log"' EXIT; \
+	  lein test "$$ns" :only "$(T)" > "$$log" 2>&1; rc=$$?; \
+	  cat "$$log"; \
+	  if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	  if [ `grep -c 'Ran [1-9][0-9]* tests' "$$log"` -eq 0 ]; then \
+	    echo ""; \
+	    echo "make test-one: lein ran 0 tests and exited 0 anyway (#316)."; \
+	    echo "  T=$(T)"; \
+	    echo "  Nothing was verified. Check the namespace and test name exist,"; \
+	    echo "  and that the namespace is spelled as in \`make test\`."; \
+	    exit 1; \
+	  fi
+
 # #185: no list. The eight scripts used to be named one per line, which is the
 # same shape as #180 — forget a line, or lose one resolving a conflict, and the
 # script silently never runs while `make verify` still reports green. It is worse

@@ -45,6 +45,12 @@ make watch-runner       # Stream runner game events (for Monitor)
 4. Test with `./dev/send_command`
 5. Repeat
 
+**Rerunning one test:** use `make test-one T=<ns>/<test-name>`. Do **not** copy the
+hint lein prints when a test fails (`lein test :only <ns>/<name>`) — for every
+namespace under `dev/test` it runs 0 tests and exits 0, so it "confirms" any fix
+(#316). `make test-one` names the namespace *and* fails on an empty run, so a
+misspelled test name cannot pass either.
+
 **Games may timeout** - the server reaps lobbies idle longer than `:time-inactive`
 (`resources/dev.edn`, currently 2 days). If resume fails with "no active games", use `make reset`.
 
