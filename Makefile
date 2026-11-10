@@ -94,7 +94,6 @@ test:
 	  web.lobby-disconnect-test \
 	  web.replay-share-test
 
-# Run shell-level tests (fast, no REPL/server needed) — e.g. send_command output filters
 # Rerun ONE test, in the form that cannot go green empty (#316).
 #
 # lein's reporter prints `lein test :only <ns>/<name>` as the rerun hint when a
@@ -105,37 +104,72 @@ test:
 # matches nothing and lein reports `lein test user` / `Ran 0 tests` / exit 0.
 # Copying lein's own hint to confirm a fix "confirms" anything.
 #
-# Naming the namespace is necessary and NOT sufficient: a misspelled test name
-# runs 0 tests and exits 0 too. So this target does both — names the namespace,
-# and fails when the run was empty. Its own green cannot be empty.
+# Naming the namespace is necessary and NOT sufficient. THREE ways a run can
+# report success having verified nothing, all of which this target refuses:
+#   - a misspelled test name             -> Ran 0 tests, exit 0
+#   - a test whose assertions never run  -> Ran 1 tests containing 0 assertions
+#     (e.g. `(doseq [x []] (is ...))`), exit 0
+#   - a zero summary preceded by a positive one, which a count of matches
+#     anywhere in the log would accept
+# So the verdict comes from lein's FINAL summary line and both of its numbers
+# must be non-zero. Its own green cannot be empty.
+#
+# No temp file: lein's output is held in a shell variable. A temp file needs
+# mktemp, and both r1 review seats' sandboxes denied $TMPDIR and had to shim it.
+#
+# T reaches the recipe through the ENVIRONMENT (`export T` below), never by
+# interpolation, so the recipe reads "$$T" as one properly quoted shell word and
+# no test name can break out of it. The first draft pasted $(T) into the recipe
+# text and a T of `a";touch FILE;echo "` ran the payload out of the recipe's own
+# error message; the guard's case 8 is what caught it. The repair is the
+# environment, not a character allowlist: real test names in this tree include
+# `can-score?-test`, `caissa-mu+` and `buffer-drive-with-light-the-fire!`, so an
+# allowlist would have rejected them.
 #
 # Guarded by dev/test/make_test_one_test.sh.
+test-one: export T := $(T)
 test-one:
-	@if [ -z "$(T)" ]; then \
+	@if [ -z "$$T" ]; then \
 	  echo "usage: make test-one T=<namespace>/<test-name>"; \
 	  echo "   eg: make test-one T=ai-basic-actions-test/test-end-turn-waits-for-the-engine"; \
 	  exit 2; \
 	fi
-	@case "$(T)" in \
+	@case "$$T" in \
 	  */*) ;; \
-	  *) echo "error: T must be <namespace>/<test-name>, got '$(T)'"; \
+	  *) echo "error: T must be <namespace>/<test-name>"; \
+	     printf '%s\n' "       got: $$T"; \
 	     echo "usage: make test-one T=<namespace>/<test-name>"; \
 	     exit 2 ;; \
 	esac
-	@ns=`echo "$(T)" | cut -d/ -f1`; \
-	  log=`mktemp`; \
-	  trap 'rm -f "$$log"' EXIT; \
-	  lein test "$$ns" :only "$(T)" > "$$log" 2>&1; rc=$$?; \
-	  cat "$$log"; \
-	  if [ $$rc -ne 0 ]; then exit $$rc; fi; \
-	  if [ `grep -c 'Ran [1-9][0-9]* tests' "$$log"` -eq 0 ]; then \
+	@ns=`printf '%s\n' "$$T" | cut -d/ -f1`; \
+	  out=`lein test "$$ns" :only "$$T" 2>&1`; rc=$$?; \
+	  printf '%s\n' "$$out"; \
+	  if [ $$rc -ne 0 ]; then \
 	    echo ""; \
-	    echo "make test-one: lein ran 0 tests and exited 0 anyway (#316)."; \
-	    echo "  T=$(T)"; \
-	    echo "  Nothing was verified. Check the namespace and test name exist,"; \
-	    echo "  and that the namespace is spelled as in \`make test\`."; \
+	    echo "make test-one: that test FAILED (lein exit $$rc)."; \
+	    printf '%s\n' "  Rerun it with:  make test-one T=$$T"; \
+	    echo "  NOT with the \`lein test :only ...\` hint printed above — for a"; \
+	    echo "  dev/test namespace that command runs 0 tests and exits 0 (#316)."; \
+	    exit $$rc; \
+	  fi; \
+	  summary=`printf '%s\n' "$$out" | grep -E '^Ran [0-9]+ tests containing [0-9]+ assertions' | tail -1`; \
+	  ntests=`printf '%s\n' "$$summary" | sed -E 's/^Ran ([0-9]+) tests containing ([0-9]+) assertions.*/\1/'`; \
+	  nassert=`printf '%s\n' "$$summary" | sed -E 's/^Ran ([0-9]+) tests containing ([0-9]+) assertions.*/\2/'`; \
+	  case "$$ntests" in ''|*[!0-9]*) ntests=0 ;; esac; \
+	  case "$$nassert" in ''|*[!0-9]*) nassert=0 ;; esac; \
+	  if [ "$$ntests" -lt 1 ] || [ "$$nassert" -lt 1 ]; then \
+	    echo ""; \
+	    echo "make test-one: Nothing was verified (#316)."; \
+	    printf '%s\n' "  T=$$T"; \
+	    echo "  lein exited 0, but its final summary was:"; \
+	    echo "    $${summary:-(no summary line at all)}"; \
+	    echo "  That is $$ntests test(s) and $$nassert assertion(s) — an empty green."; \
+	    echo "  Check the namespace and test name exist and are spelled as in \`make test\`,"; \
+	    echo "  and that the test's assertions actually execute."; \
 	    exit 1; \
 	  fi
+
+# Run shell-level tests (fast, no REPL/server needed) — e.g. send_command output filters
 
 # #185: no list. The eight scripts used to be named one per line, which is the
 # same shape as #180 — forget a line, or lose one resolving a conflict, and the
