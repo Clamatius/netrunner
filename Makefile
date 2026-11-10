@@ -129,11 +129,18 @@ test:
 # PARSE time for every target, so an environment T containing $(shell ...) fired
 # during unrelated targets like `make help`.
 #
-# STATED LIMIT, because no guard can sit in front of it: T is make's input before
-# it is ever the shell's, and make expands its own syntax in a command-line
-# variable. `T=ns/a$(shell CMD)` runs CMD, and `T=ns/a$b-test` reaches lein as
-# `ns/a-test` — a green for a test you did not name. Write `$$` for a literal `$`.
-# T is something you type; it is not a trust boundary.
+# STATED LIMIT, because no guard can sit in front of it: a COMMAND-LINE T is
+# make's input before it is ever the shell's, and make expands its own syntax in
+# it. Measured on this tree:
+#   make test-one 'T=ns/a$(shell CMD)'   -> CMD runs (it runs on `make help` too,
+#                                           a target that never uses T)
+#   make test-one 'T=ns/a$b-test'        -> lein is asked for ns/a-test, so a
+#                                           GREEN can name a test you did not
+#   T='ns/a$b-test' make test-one        -> reaches lein with a literal $b
+# So write `$$` for a literal `$` when T is on the command line. An INHERITED
+# environment T is not make-expanded — the difference is real and worth knowing,
+# because only one of the two routes needs the escaping. Either way T is
+# something you type: it is not a trust boundary.
 #
 # Guarded by dev/test/make_test_one_test.sh.
 test-one:

@@ -65,6 +65,12 @@ mkdir -p "$TMP/bin" || die "mkdir bin failed"
 # see what it claimed: r2 showed a mutant recipe with the quotes removed around
 # $T word-splitting the payload into six arguments while rc, output and the
 # recorded argv all stayed byte-identical and the guard stayed green.
+#
+# Known limit of the delimiter (advisor NIT, left as a limit rather than fixed):
+# `|` is ambiguous, because one argument `ns/a|b` records identically to the two
+# arguments `ns/a` and `b`. No argument in any case below contains a `|`, so the
+# boundary assertions are sound as written; a case that needs a `|` in a test
+# name has to change this encoding first.
 cat > "$TMP/bin/lein" <<'STUB' || die "writing stub lein failed"
 #!/bin/bash
 printf '%s|' "$@" > "$NR316_ARGV"
@@ -236,9 +242,15 @@ fi
 # that never use T. `make help` is the witness: it must not run the payload.
 #
 # This is the only case here that pins the ABSENCE of a construct, so it is also
-# the only one that goes red if someone reintroduces it.
+# the only one that goes red if someone reintroduces it — which is why its own
+# vacuity matters. MAKEFLAGS and MAKEOVERRIDES are cleared for the same reason
+# run_target clears them, and the advisor pass measured this one: under an outer
+# `make test-shell T=zz/yy`, an inherited MAKEFLAGS OVERRIDES the T injected
+# here, the payload is never expanded, and the case passed with the deleted
+# export line restored. Third instance of the same vacuity class in this change.
 PARSE_MARK="$TMP/parse_time_fired"
-parseout="$(cd "$REPO_ROOT" && env T='ai-x-test/a$(shell touch '"$PARSE_MARK"')' \
+parseout="$(cd "$REPO_ROOT" && env -u MAKEFLAGS -u MAKEOVERRIDES \
+              T='ai-x-test/a$(shell touch '"$PARSE_MARK"')' \
               make help 2>&1)" || true
 if [ ! -e "$PARSE_MARK" ]; then
   ok "an environment T is not make-expanded while running an unrelated target"
