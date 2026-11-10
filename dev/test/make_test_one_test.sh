@@ -59,9 +59,15 @@ mkdir -p "$TMP/bin" || die "mkdir bin failed"
 
 # A lein that records the argv it was handed and replays a caller-chosen summary
 # (which may be empty, or several lines) and exit code.
+#
+# It records "$@" with a | after each argument, NOT "$*". "$*" joins arguments
+# with spaces, which made case 8's "ONE verbatim argument" assertion unable to
+# see what it claimed: r2 showed a mutant recipe with the quotes removed around
+# $T word-splitting the payload into six arguments while rc, output and the
+# recorded argv all stayed byte-identical and the guard stayed green.
 cat > "$TMP/bin/lein" <<'STUB' || die "writing stub lein failed"
 #!/bin/bash
-printf '%s\n' "$*" > "$NR316_ARGV"
+printf '%s|' "$@" > "$NR316_ARGV"
 [ -n "${NR316_SUMMARY:-}" ] && printf '%s\n' "$NR316_SUMMARY"
 exit "${NR316_RC:-0}"
 STUB
@@ -69,13 +75,15 @@ chmod +x "$TMP/bin/lein" || die "chmod stub lein failed"
 
 # run_target <summary> <lein-rc> <make-args...> -> sets OUT, RC, ARGV
 #
-# `env -u T` because make takes environment variables as variable values: a T
-# exported in the caller's shell otherwise supplies the "missing T" cases with
-# one, and they go red from the caller's shell state rather than from the code.
+# T is cleared from BOTH routes it can arrive by, because make takes a T from
+# either and the "missing T" cases would then go red from the caller's state
+# rather than from the code. `env -u T` alone was not enough: r2 showed that
+# `make test-shell T=zz/yy` hands this script a T inside MAKEFLAGS, and both
+# missing-T cases went red with lein seeing `test zz :only zz/yy`.
 run_target() {
   local summary="$1" rc="$2"; shift 2
   : > "$TMP/argv"
-  OUT="$(cd "$REPO_ROOT" && env -u T PATH="$TMP/bin:$PATH" \
+  OUT="$(cd "$REPO_ROOT" && env -u T -u MAKEFLAGS -u MAKEOVERRIDES PATH="$TMP/bin:$PATH" \
            NR316_ARGV="$TMP/argv" NR316_SUMMARY="$summary" NR316_RC="$rc" \
            make "$@" 2>&1)"
   RC=$?
@@ -108,7 +116,7 @@ $OUT" ;;
 
 # --- case 1: the argv puts the NAMESPACE FIRST (the #316 fix itself) ---------
 run_target "Ran 1 tests containing 3 assertions." 0 test-one T=ai-basic-actions-test/test-end-turn-waits-for-the-engine
-expected="test ai-basic-actions-test :only ai-basic-actions-test/test-end-turn-waits-for-the-engine"
+expected="test|ai-basic-actions-test|:only|ai-basic-actions-test/test-end-turn-waits-for-the-engine|"
 if [ "$ARGV" = "$expected" ]; then
   ok "argv names the namespace before :only"
 else
@@ -129,11 +137,26 @@ else
 $OUT"
 fi
 # r1 F4: on a genuine failure the recipe used to end with lein's bad hint as its
-# last word. It must point back at itself instead.
+# last word. It must point back at itself instead. The command it prints is
+# SINGLE-QUOTED (r2 I5): unquoted, an existing test name with a `?` in it —
+# game.core.flags-test/can-score?-test — dies with "no matches found" when
+# pasted into zsh, before make runs, so the one command this message exists to
+# supply would not work.
 case "$OUT" in
-  *"make test-one T=ai-basic-actions-test/whatever"*)
-    ok "a failing test is told the working rerun command" ;;
-  *) nope "a failing test is told the working rerun command" "$OUT" ;;
+  *"make test-one T='ai-basic-actions-test/whatever'"*)
+    ok "a failing test is told the working rerun command, shell-quoted" ;;
+  *) nope "a failing test is told the working rerun command, shell-quoted" "$OUT" ;;
+esac
+# r2 I4: this branch fires on EVERY non-zero exit, including lein missing from
+# PATH (127) and a crash before any test ran, so it may not claim a test failed.
+# An absence assertion, because the true wording is a superset of the false one
+# and a positive check cannot see the extra claim.
+case "$OUT" in
+  *"that test FAILED"*|*"test failed"*)
+    nope "the non-zero branch claims no more than the exit code" \
+         "it asserts a test failed, which it cannot know:
+$OUT" ;;
+  *) ok "the non-zero branch claims no more than the exit code" ;;
 esac
 
 # --- case 3: THE POINT — 'Ran 0 tests' with lein exit 0 must go RED ----------
@@ -168,35 +191,64 @@ refuses_for_our_reason "a T with no /test-name is refused" "usage:"
 [ -z "$ARGV" ] && ok "a bare-namespace T never reaches lein" \
   || nope "a bare-namespace T never reaches lein" "lein saw: $ARGV"
 
-# --- case 8: T cannot break out of the recipe (author finding, r1 I9) --------
-# This case already earned its place: against the first draft, which pasted
-# $(T) into the recipe text, the payload below RAN — out of the recipe's own
-# "got: ..." error message. T now reaches the recipe through the environment,
-# so the invariant is that the value is inert, whatever it contains. It is
-# passed to lein verbatim (no test is named that, so the emptiness guard
-# refuses the run); what must never happen is execution.
+# --- case 8: a SHELL-metacharacter T cannot break out of the recipe ----------
+# Author finding, r1 I9. Against the first draft, which pasted $(T) into the
+# recipe text, the payload below RAN — out of the recipe's own "got: ..." error
+# message. The recipe now reads "$T" and the value survives as one shell word.
+#
+# SCOPE, narrowed after r2: this says nothing about a T containing `$`. make
+# expands its own syntax in a command-line variable before the recipe ever runs,
+# so `T=ns/a$(shell CMD)` runs CMD and `T=ns/a$b-test` silently becomes
+# `ns/a-test`. That is make's semantics, there is no guard that precedes it, and
+# it is a stated limit in the Makefile rather than something this file pretends
+# to cover. The payload here deliberately contains no `$`.
 PAYLOAD_MARK="$TMP/pwned"
 run_target "Ran 0 tests containing 0 assertions." 0 'test-one' 'T=ai-x-test/a";touch '"$PAYLOAD_MARK"';echo "'
 if [ ! -e "$PAYLOAD_MARK" ]; then
-  ok "a quote-bearing T is inert (no execution)"
+  ok "a quote-bearing T does not execute"
 else
-  nope "a quote-bearing T is inert (no execution)" "$PAYLOAD_MARK was created — the value escaped the recipe"
+  nope "a quote-bearing T does not execute" "$PAYLOAD_MARK was created — the value escaped the recipe"
 fi
 refuses_for_our_reason "a quote-bearing T still fails closed" "Nothing was verified"
-case "$ARGV" in
-  'test ai-x-test :only ai-x-test/a";touch '*) ok "the quote-bearing T reached lein as ONE verbatim argument" ;;
-  *) nope "the quote-bearing T reached lein as ONE verbatim argument" "lein saw: $ARGV" ;;
-esac
+# Boundaries, not just bytes: the stub records one argument per | field, so an
+# unquoted "$T" in the recipe splits this payload into extra fields and is seen.
+if [ "$ARGV" = "test|ai-x-test|:only|ai-x-test/a\";touch $PAYLOAD_MARK;echo \"|" ]; then
+  ok "the quote-bearing T reached lein as ONE argument, verbatim"
+else
+  nope "the quote-bearing T reached lein as ONE argument, verbatim" \
+       "expected 4 fields with the payload intact as the 4th
+got: $ARGV"
+fi
 
 run_target "Ran 1 tests containing 1 assertions." 0 test-one 'T=ai-x-test/can-score?-test'
-if [ "$RC" -eq 0 ] && [ "$ARGV" = "test ai-x-test :only ai-x-test/can-score?-test" ]; then
+if [ "$RC" -eq 0 ] && [ "$ARGV" = "test|ai-x-test|:only|ai-x-test/can-score?-test|" ]; then
   ok "a legal Clojure name with ? is NOT refused"
 else
   nope "a legal Clojure name with ? is NOT refused" "rc=$RC argv=$ARGV
 $OUT"
 fi
 
-# --- case 9: the target is discoverable --------------------------------------
+# --- case 9: no make-level interpolation of T, for ANY target (r2 I1) --------
+# The MAJOR this round removed. A `test-one: export T := $(T)` line was added to
+# carry T to the shell; it was inert (make puts a command-line or environment T
+# into the recipe's environment on its own) and it was expanded at PARSE time
+# for every target, so an environment T containing $(shell ...) fired on targets
+# that never use T. `make help` is the witness: it must not run the payload.
+#
+# This is the only case here that pins the ABSENCE of a construct, so it is also
+# the only one that goes red if someone reintroduces it.
+PARSE_MARK="$TMP/parse_time_fired"
+parseout="$(cd "$REPO_ROOT" && env T='ai-x-test/a$(shell touch '"$PARSE_MARK"')' \
+              make help 2>&1)" || true
+if [ ! -e "$PARSE_MARK" ]; then
+  ok "an environment T is not make-expanded while running an unrelated target"
+else
+  nope "an environment T is not make-expanded while running an unrelated target" \
+       "$PARSE_MARK was created by \`make help\`, which never uses T — a parse-time
+\$(T) interpolation is back in the Makefile"
+fi
+
+# --- case 10: the target is discoverable -------------------------------------
 # An undiscoverable capability is not a capability: the whole point is that
 # someone staring at lein's misleading hint finds this instead.
 helpout="$(cd "$REPO_ROOT" && make help 2>&1)"

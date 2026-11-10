@@ -117,17 +117,25 @@ test:
 # No temp file: lein's output is held in a shell variable. A temp file needs
 # mktemp, and both r1 review seats' sandboxes denied $TMPDIR and had to shim it.
 #
-# T reaches the recipe through the ENVIRONMENT (`export T` below), never by
-# interpolation, so the recipe reads "$$T" as one properly quoted shell word and
-# no test name can break out of it. The first draft pasted $(T) into the recipe
-# text and a T of `a";touch FILE;echo "` ran the payload out of the recipe's own
-# error message; the guard's case 8 is what caught it. The repair is the
-# environment, not a character allowlist: real test names in this tree include
-# `can-score?-test`, `caissa-mu+` and `buffer-drive-with-light-the-fire!`, so an
-# allowlist would have rejected them.
+# The recipe reads T as "$$T" and never interpolates $(T) into its own text.
+# The first draft did interpolate it, and a T of `a";touch FILE;echo "` ran the
+# payload out of the recipe's own error message; the guard's case 8 caught that.
+# A character allowlist was tried as the fix and was wrong twice over: it did not
+# parse under make's escaping, and it would have rejected real test names in this
+# tree (`can-score?-test`, `caissa-mu+`, `buffer-drive-with-light-the-fire!`).
+# "$$T" needs no allowlist. make puts a command-line or environment T into the
+# recipe's environment by itself, so no `export` line is needed either — one was
+# tried, and it was both inert and harmful: `export T := $(T)` is expanded at
+# PARSE time for every target, so an environment T containing $(shell ...) fired
+# during unrelated targets like `make help`.
+#
+# STATED LIMIT, because no guard can sit in front of it: T is make's input before
+# it is ever the shell's, and make expands its own syntax in a command-line
+# variable. `T=ns/a$(shell CMD)` runs CMD, and `T=ns/a$b-test` reaches lein as
+# `ns/a-test` — a green for a test you did not name. Write `$$` for a literal `$`.
+# T is something you type; it is not a trust boundary.
 #
 # Guarded by dev/test/make_test_one_test.sh.
-test-one: export T := $(T)
 test-one:
 	@if [ -z "$$T" ]; then \
 	  echo "usage: make test-one T=<namespace>/<test-name>"; \
@@ -146,8 +154,8 @@ test-one:
 	  printf '%s\n' "$$out"; \
 	  if [ $$rc -ne 0 ]; then \
 	    echo ""; \
-	    echo "make test-one: that test FAILED (lein exit $$rc)."; \
-	    printf '%s\n' "  Rerun it with:  make test-one T=$$T"; \
+	    echo "make test-one: lein exited $$rc — its output is above."; \
+	    printf '%s\n' "  Rerun it with:  make test-one T='$$T'"; \
 	    echo "  NOT with the \`lein test :only ...\` hint printed above — for a"; \
 	    echo "  dev/test namespace that command runs 0 tests and exits 0 (#316)."; \
 	    exit $$rc; \
