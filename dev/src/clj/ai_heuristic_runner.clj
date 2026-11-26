@@ -47,8 +47,7 @@
 (defn my-clicks [] (state/runner-clicks))
 (defn my-hand [] (state/runner-hand))
 (defn my-rig [] 
-  (let [rig (state/runner-rig)]
-    (apply concat (vals rig))))
+  (state/installed-runner-cards))
 
 (defn cards-in-hand-by-type [type]
   (filter #(= type (:type %)) (my-hand)))
@@ -279,6 +278,11 @@
         (or (= prompt-type "run") 
             (= prompt-type "waiting"))
         false
+
+        (prompts/value-prompt-kind prompt)
+        (when-let [answer (prompts/heuristic-value @state/client-state prompt)]
+          (log-decision "VALUE PROMPT:" msg "->" answer)
+          (= :success (:status (prompts/choose-by-value! answer))))
 
         ;; Brân 1.0 click ability (Runner Playbook: "Almost always bypass")
         (str/includes? msg "Lose [Click]")

@@ -1,6 +1,7 @@
 (ns ai-display
   "Display functions for game status, board state, and HUD file management"
   (:require [ai-state :as state]
+            [ai-prompts :as prompts]
             [ai-hud-utils :as hud]
             [ai-core :as core]
             [ai-run-corp-decisions :as corp-decisions]
@@ -28,6 +29,7 @@
 ;; displays above them.
 (declare encountered-ice)
 (declare live-encounter?)
+(declare value-prompt-description)
 
 ;; ============================================================================
 ;; Status & Information
@@ -59,10 +61,8 @@
    `status-compact`'s virus segment DID recurse. The two views disagreed about
    whether the card existed.
 
-   Scope: the rig only. A program hosted on ICE (Botulus, Trypano) is in the
-   Corp server's `:hosted`, not the Runner's rig, and is out of this seq by
-   construction — see #171, where both compact views are consistently blind, so
-   the #161 symptom does not recur there."
+   Scope: rig topology only, including parked guests. Installed membership and
+   counts come from ai-state/installed-runner-cards, which also walks Corp ICE."
   [cards]
   (mapcat (fn [c] (cons c (rig-card-seq (:hosted c)))) cards))
 
@@ -165,8 +165,8 @@
       :else (str t ":"))))
 
 (defn- rig-type-count
-  "How many cards of `type-str` the rig holds — the category's own vector, plus
-   any INSTALLED hosted card of that type anywhere in the rig.
+  "How many cards of `type-str` the Runner has installed — the category's own
+   vector, plus installed hosted cards on rig or Corp cards.
 
    The counts label the list beside them, so a count that stopped at the top
    level while the list recursed would be a new contradiction, not a smaller one.
@@ -176,16 +176,25 @@
      serializes without one (`diffs/private-card-keys` omits `:type` and
      `:title`) and counting those by type would silently drop cards the old code
      showed.
-   - Hosted cards are counted by `:type` AND gated on `guest-role`, so nothing
-     parked, withheld or foreign (an accessed agenda on a Film Critic) inflates
-     `HW[n]`."
-  [rig category type-str]
-  (+ (count (get rig category))
-     (count (filter #(and (= :installed (guest-role %)) (= type-str (:type %)))
-                    (rig-card-seq (mapcat :hosted
-                                          (concat (:program rig)
-                                                  (:hardware rig)
-                                                  (:resource rig))))))))
+   - Hosted cards are counted by `:type` through the shared installed walk, so
+     parked, withheld or foreign guests do not inflate `HW[n]`."
+  [gs category type-str]
+  (let [rig (get-in gs [:runner :rig])
+        roots (mapcat #(get rig % []) [:program :hardware :resource])]
+    (+ (count (get rig category))
+       (count (filter #(and (= type-str (:type %))
+                            (not (some #{%} roots)))
+                      (state/installed-runner-cards gs))))))
+
+(defn- corp-hosted-runner-cards
+  "Installed Runner guests on Corp cards, drawn from the shared installed walk."
+  [gs]
+  (let [host-cids (set (map :cid (mapcat (fn [server]
+                                         (concat (:ices server) (:content server)))
+                                       (vals (get-in gs [:corp :servers])))))]
+    (filter #(when-let [host-cid (get-in % [:host :cid])]
+               (contains? host-cids host-cid))
+            (state/installed-runner-cards gs))))
 
 (defn compact-counter-suffix
   "Pure: the counters on a card, in the compact board's one-line idiom —
@@ -236,9 +245,13 @@
    …) when more than one shares a host — the Corp's view of a Street Peddler is
    three of them, and three identical tokens claim they are interchangeable
    (guest panel)."
-  [card siblings]
+  [card siblings all-installed]
   (if-let [title (rig-card-title card)]
-    (let [same-name (vec (filter #(= title (rig-card-title %)) siblings))]
+    (let [installed-matches (vec (filter #(= title (:title %)) all-installed))
+          same-name (if (and (some #{card} installed-matches)
+                             (> (count installed-matches) 1))
+                      installed-matches
+                      (vec (filter #(= title (rig-card-title %)) siblings)))]
       (if (> (count same-name) 1)
         (str title " [" (.indexOf same-name card) "]")
         title))
@@ -288,10 +301,10 @@
    them, and `:current-strength` is stamped by ice.clj alone, so widening it to
    hardware and resources would have rested on an engine invariant this file
    neither owns nor tests."
-  ([cards indent] (print-rig-cards! cards indent "•"))
-  ([cards indent bullet]
+  ([cards indent all-installed] (print-rig-cards! cards indent "•" all-installed))
+  ([cards indent bullet all-installed]
    (doseq [card cards]
-     (println (str indent bullet " " (rig-card-name card cards)
+     (println (str indent bullet " " (rig-card-name card cards all-installed)
                    ;; GUESTS name their type. A guest is printed inside whatever
                    ;; section its HOST belongs to, so an Adjusted Matrix under a
                    ;; program, or a condition counter under a resource, otherwise
@@ -314,7 +327,7 @@
                        ;; the Runner's to install, so neither marker applies.
                        nil))))
      (when-let [hosted (seq (:hosted card))]
-       (print-rig-cards! hosted (str indent "  ") "↳")))))
+       (print-rig-cards! hosted (str indent "  ") "↳" all-installed)))))
 
 (defn- compact-rig-entry
   "Pure: one rig card in the compact board's idiom — `Name(counters)`, plus
@@ -337,20 +350,16 @@
    carry the same `HW:`/`Res:` tag their hosts do, so the named tree stays
    invertible against the counts at every depth, not just the first.
 
-   `siblings` is the collection the card is indexed within, so duplicate titles
-   keep their `[N]` suffix; children index within their host's `:hosted`.
+   Installed names use the shared walk's global `[N]` index, matching the
+   resolver; parked and foreign guests still index within their siblings.
 
-   CAVEAT the seat needs and this line cannot give it: a guest named here is NOT
-   addressable by bare title. `core/find-installed-card` searches the three
-   top-level vectors only, so `use Leech` resolves to a top-level Leech — or
-   reports \"not found installed\" — however this line renders. That is #170, and
-   naming guests here is what arms it."
-  [card siblings]
+   Installed guests resolve through the shared installed walk (#170)."
+  [card siblings all-installed]
   (let [hosted (seq (:hosted card))
         named (remove #(= :parked (guest-role %)) hosted)
-        parts (concat (map #(str (rig-type-tag %) (compact-rig-entry % hosted)) named)
+        parts (concat (map #(str (rig-type-tag %) (compact-rig-entry % hosted all-installed)) named)
                       (when-let [p (parked-suffix hosted)] [p]))]
-    (str (rig-card-name card siblings)
+    (str (rig-card-name card siblings all-installed)
          (compact-counter-suffix card)
          (when (seq parts)
            (str "{" (str/join "," parts) "}")))))
@@ -705,6 +714,13 @@
                                    (map #(format "%s %d" (:title %) (:credits %))
                                         (:sources hosted)))))
                 (println "Credits:" (state/runner-credits))))
+            (when-let [sources (seq (:sources (state/runner-virus-counters gs)))]
+              (println (str "Virus: "
+                            (str/join ", "
+                                      (map #(str (:title %) " [" (:virus %) "virus]"
+                                                 (when-let [host (:host-label %)]
+                                                   (str " (on " host ")")))
+                                           sources)))))
             (print-clicks-line "runner" (get-in gs [:runner :click]))
             ;; This is the RUNNER section: report the RUNNER's grip size, not
             ;; ours. It used to read my-hand-count, so a Corp viewer saw its
@@ -948,6 +964,8 @@
           ;; "position N/M" (idx+1) so the board and the run prompt agree. (#39)
           (if (seq ice-list)
             (let [ice-total (count ice-list)]
+              ;; Limit: guests of a Corp host that is itself hosted are found by
+              ;; installed lookup but are not drawn by this server renderer.
               (when (> ice-total 1)
                 (println "  (top→bottom = Runner encounter order: outermost first)"))
               (doseq [[idx ice] (reverse (map-indexed vector ice-list))]
@@ -969,7 +987,11 @@
                                (when rezzed (str " (" subtype-str ")"))
                                (when (and rezzed strength) (str " (str: " strength ")"))
                                (format-counters ice)
-                               (ice-encounter-label idx ice-total))))))
+                               (ice-encounter-label idx ice-total)))
+                  (let [installed (state/installed-runner-cards gs)
+                        guests (filter #(some #{%} installed) (:hosted ice))]
+                    (when (seq guests)
+                      (print-rig-cards! guests "    " "↳" installed))))))
             (println "  (No ICE)"))
 
           ;; Show Content (assets/agendas)
@@ -978,14 +1000,22 @@
                   unrezzed-content (filter (complement :rezzed) content-list)]
               (doseq [card rezzed-content]
                 (let [card-name (core/format-card-name-with-index card content-list)]
-                  (println (str "  Content: 🔴 " card-name " (" (:type card) ")" (format-counters card)))))
+                  (println (str "  Content: 🔴 " card-name " (" (:type card) ")" (format-counters card)))
+                  (let [installed (state/installed-runner-cards gs)
+                        guests (filter #(some #{%} installed) (:hosted card))]
+                    (when (seq guests)
+                      (print-rig-cards! guests "    " "↳" installed)))))
               ;; Corp sees their own unrezzed cards, Runner sees "Unrezzed card"
               (doseq [card unrezzed-content]
                 (let [card-name (core/format-card-name-with-index card content-list)
                       display-name (if is-corp?
                                      (str card-name " [unrezzed]")
                                      "Unrezzed card")]
-                  (println (str "  Content: ⚪ " display-name (format-counters card)))))))
+                  (println (str "  Content: ⚪ " display-name (format-counters card)))
+                  (let [installed (state/installed-runner-cards gs)
+                        guests (filter #(some #{%} installed) (:hosted card))]
+                    (when (seq guests)
+                      (print-rig-cards! guests "    " "↳" installed)))))))
           )))
 
     ;; Runner Rig
@@ -1014,13 +1044,15 @@
           ;; simply the only one the tests covered, and `includes?` assertions
           ;; cannot see a spurious extra line.
           shown-here (fn [cards type-str]
-                       (+ (count cards)
-                          (count (filter #(and (= :installed (guest-role %))
-                                               (= type-str (:type %)))
-                                         (rig-card-seq (mapcat :hosted cards))))))
+                       (let [installed (state/installed-runner-cards gs)]
+                         (+ (count cards)
+                            (count (filter #(and (= type-str (:type %))
+                                                 (some #{%} installed))
+                                           (rig-card-seq (mapcat :hosted cards)))))))
           section! (fn [icon label cards type-str total]
                      (println (str "\n" icon " " label " [" total "]:"))
-                     (when (seq cards) (print-rig-cards! cards "  "))
+                     (when (seq cards)
+                       (print-rig-cards! cards "  " (state/installed-runner-cards gs)))
                      (let [elsewhere (- total (shown-here cards type-str))]
                        (cond
                          (pos? elsewhere)
@@ -1028,22 +1060,14 @@
                                                (str elsewhere " more, hosted on another card")
                                                (str "none at the top level; " elsewhere
                                                     " hosted on another card"))
-                                       ;; Not "in the host's own section": with
-                                       ;; Flame-out hosting a Leprechaun hosting a
-                                       ;; Leech, both programs sit under Hardware,
-                                       ;; and the inner one's host is itself a
-                                       ;; program with no section of its own
-                                       ;; (guest re-review). True at any depth:
-                                       ;; they are somewhere in this rig, under a
-                                       ;; host.
-                                       " — shown elsewhere in this rig, under their hosts)"))
+                                       ")"))
                          (empty? cards) (println "  (none)"))))]
       (section! "💾" "Programs" programs "Program"
-                (rig-type-count runner-rig :program "Program"))
+                (rig-type-count gs :program "Program"))
       (section! "🔧" "Hardware" hardware "Hardware"
-                (rig-type-count runner-rig :hardware "Hardware"))
+                (rig-type-count gs :hardware "Hardware"))
       (section! "📦" "Resources" resources "Resource"
-                (rig-type-count runner-rig :resource "Resource")))
+                (rig-type-count gs :resource "Resource")))
 
     ;; Deck/Discard counts
     (println "\n--- DECK STATUS ---")
@@ -1073,6 +1097,7 @@
         runner-rig (get-in gs [:runner :rig])]
 
     ;; Corp servers - one line per server with activity
+    ;; Limit: a Runner guest on a Corp host that is itself hosted is omitted here.
     (print "Corp:")
     (doseq [[server-key server] (sort-by first corp-servers)]
       (let [server-name (name server-key)
@@ -1106,6 +1131,10 @@
     (let [programs (:program runner-rig)
           hardware (:hardware runner-rig)
           resources (:resource runner-rig)
+          installed (state/installed-runner-cards gs)
+          corp-guests (map #(str (compact-rig-entry % installed installed)
+                                 "@" (state/runner-host-label gs %))
+                           (corp-hosted-runner-cards gs))
           ;; #161: the named list is every top-level program, PLUS any hardware
           ;; or resource that is hosting something — otherwise a program on a
           ;; host console stays invisible for exactly the reason a program on a
@@ -1123,15 +1152,17 @@
                         (map #(vector % hardware "HW:") (filter (comp seq :hosted) hardware))
                         (map #(vector % resources "Res:") (filter (comp seq :hosted) resources)))]
       (println (format "Rig: Prog[%d] HW[%d] Res[%d]%s"
-                      (rig-type-count runner-rig :program "Program")
-                      (rig-type-count runner-rig :hardware "Hardware")
-                      (rig-type-count runner-rig :resource "Resource")
-                      (if (seq named)
+                      (rig-type-count gs :program "Program")
+                      (rig-type-count gs :hardware "Hardware")
+                      (rig-type-count gs :resource "Resource")
+                      (if (or (seq named) (seq corp-guests))
                         (str " - " (clojure.string/join
                                     ","
-                                    (map (fn [[card siblings tag]]
-                                           (str tag (compact-rig-entry card siblings)))
-                                         named)))
+                                    (concat (map (fn [[card siblings tag]]
+                                                   (str tag (compact-rig-entry card siblings
+                                                                               installed)))
+                                                 named)
+                                            corp-guests)))
                         ""))))
     nil))
 
@@ -1305,7 +1336,9 @@
             runner-virus-str (if (seq (:sources runner-virus))
                                (format "/v:%s"
                                        (str/join ","
-                                                 (map #(format "%s %d" (:title %) (:virus %))
+                                                 (map #(format "%s %d%s" (:title %) (:virus %)
+                                                               (if-let [host (:host-label %)]
+                                                                 (str " on " host) ""))
                                                       (:sources runner-virus))))
                                "")
 
@@ -1328,6 +1361,8 @@
             opp-label (if (= my-side "runner") "C" "R")
 
             prompt-str (cond
+                        (and prompt (prompts/value-prompt-kind prompt))
+                        (value-prompt-description state prompt)
                         run-state (format "Run:%s" (run-server-display (last (:server run-state))))
                         ;; #164: no run, but an encounter — the polled one-liner
                         ;; must not read as an idle board at a window we own.
@@ -1369,7 +1404,7 @@
 (defn- access-prompt?
   "Detect if prompt is an access prompt by checking for 'steal' or 'trash' keywords"
   [prompt]
-  (when-let [choices (:choices prompt)]
+  (when-let [choices (when (sequential? (:choices prompt)) (:choices prompt))]
     (let [choice-values (map :value choices)
           choice-text (str/lower-case (str/join " " choice-values))]
       (or (str/includes? choice-text "steal")
@@ -1422,6 +1457,31 @@
 
     prompt))
 
+(defn- value-prompt-description
+  [client-state prompt]
+  (when-let [kind (prompts/value-prompt-kind prompt)]
+    (let [[lo hi] (prompts/value-prompt-range client-state prompt)
+          default (get-in prompt [:choices :default] 0)
+          command (if (= kind :card-title)
+                    "choose-value \"<card title>\""
+                    "choose-value <number>")
+          range-text (if (= kind :card-title)
+                       (format "exact card title from autocomplete (%d legal titles; case-insensitive)"
+                               (count (get-in prompt [:choices :autocomplete])))
+                       (format "range %s–%s, default %s" (or lo "?") (or hi "?") default))
+          trace-text (when (= kind :trace)
+                       (format "; base %s, bonus %s, current strength %s, link %s, corp credits %s, runner credits %s, boosting %s%s%s"
+                               (:base prompt) (or (:bonus prompt) 0)
+                               (or (:strength prompt) "not set") (:link prompt)
+                               (:corp-credits prompt) (:runner-credits prompt)
+                               (if (:strength prompt)
+                                 (if (= "corp" (:player prompt)) "runner" "corp")
+                                 (:player prompt))
+                               (if-let [n (:unbeatable prompt)] (str ", unbeatable at " n) "")
+                               (if-let [n (:beat-trace prompt)] (str ", beat trace at " n) "")))]
+      (format "%s: %s; %s%s; answer: %s"
+              (name kind) (:msg prompt) range-text (or trace-text "") command))))
+
 (defn show-prompt
   "Display current prompt in readable format.
    Detects access prompts and shows enhanced card metadata."
@@ -1433,7 +1493,9 @@
         (println "\n🔔 PROMPT")
         (println "Message:" (:msg prompt))
         (println "Type:" (:prompt-type prompt))
-        (when-let [choices (:choices prompt)]
+        (when-let [description (value-prompt-description @state/client-state prompt)]
+          (println description))
+        (when-let [choices (when (sequential? (:choices prompt)) (:choices prompt))]
           (println "Choices:")
           (doseq [[idx choice] (map-indexed vector choices)]
             (println (str "  " idx ". " (:value choice) " [UUID: " (:uuid choice) "]"))))
@@ -1764,10 +1826,11 @@
         (println (format "     Subroutines: %s" (sub-count-summary subs)))
         ;; Show playable icebreakers for Runner
         (when (= my-side "runner")
-          (let [programs (get-in state [:game-state :runner :rig :program])
+          (let [programs (state/runner-programs (:game-state state))
                 ;; Check :subtypes vector for "Icebreaker"
-                breakers (filter #(some (fn [st] (= (str st) "Icebreaker"))
-                                        (or (:subtypes %) []))
+                breakers (filter #(or (some (fn [st] (= (str st) "Icebreaker"))
+                                             (or (:subtypes %) []))
+                                      (some core/break-ability? (:abilities %)))
                                  programs)
                 playable-breakers (filter #(some :playable (:abilities %)) breakers)]
             (when (seq playable-breakers)
@@ -1785,7 +1848,9 @@
                   (println (format "     • %s (str %s)" (:title b) (or (:current-strength b) (:strength b))))
                   (doseq [[idx ab] playable-abs]
                     (println (format "       → %s" (:label ab)))
-                    (println (format "         use-ability \"%s\" %d" (:title b) idx))))))))
+                    (println (format "         use-ability \"%s\" %d"
+                                     (core/installed-runner-reference b (:game-state state))
+                                     idx))))))))
           ;; Runner-usable abilities printed on the encountered ICE itself
           ;; (bioroid click-to-break, issue #95). Source: current-run-ice, the
           ;; authoritative run-state card — NOT prompt-state, which is
@@ -1911,7 +1976,7 @@
       (into
         [(str "    ⏸️  You have already passed priority here — waiting for " opp
               " to pass before the run advances.")
-         ;; "Re-sending does nothing" is true of a MANUAL repeat — send-continue!'s
+         ;; "Re-sending does nothing" is true of a MANUAL repeat — pass-priority!'s
          ;; #98 guard suppresses it — but it is NOT true of the Runner's run loop.
          ;; handle-stalled-window-self-advance (ai-runs) deliberately sends a
          ;; SECOND pass once a decision-free window has gone unanswered for
@@ -2830,7 +2895,7 @@
 
    `gs` is the captured game-state the rest of the block renders from (#139)."
   [choices gs]
-  (for [[label idxs] (->> (map-indexed vector choices)
+  (for [[label idxs] (->> (map-indexed vector (when (sequential? choices) choices))
                           (group-by (comp core/format-choice second))
                           (sort-by (comp ffirst val)))
         :when (> (count idxs) 1)
@@ -2872,7 +2937,7 @@
                (and installing (#{"Asset" "Agenda"} installing-type)) :definite
                (or installing (= msg "Choose a server"))              :conditional)]
     (when mode
-      (for [[i c] (map-indexed vector (:choices prompt))
+      (for [[i c] (map-indexed vector (when (sequential? (:choices prompt)) (:choices prompt)))
             :let [server (core/format-choice c)
                   root (core/root-card-in (get-in state [:game-state :corp :servers]) server)]
             :when root
@@ -2895,7 +2960,8 @@
         prompt (when side
                  (get-in state [:game-state (keyword (clojure.string/lower-case side)) :prompt-state]))]
     (if prompt
-      (let [has-choices (seq (:choices prompt))
+      (let [has-choices (and (sequential? (:choices prompt)) (seq (:choices prompt)))
+            value-kind (prompts/value-prompt-kind prompt)
             has-selectable (seq (:selectable prompt))
             ;; #104: acting commands auto-append this block, and seats still call
             ;; `prompt` after acting — so the identical block prints twice in a row.
@@ -2911,6 +2977,8 @@
         (post-game-prompt-banner! state)
         (println "  Message:" (:msg prompt))
         (println "  Type:" (:prompt-type prompt))
+        (when value-kind
+          (println (str "  " (value-prompt-description state prompt))))
         (when-let [card (:card prompt)]
           (println (str "  Card: " (:title card)
                         (when (:type card) (str " (" (:type card) ")"))))
@@ -3043,7 +3111,7 @@
                             "):"))
               (core/print-selectable! parts "    "))))
         ;; Handle paid ability windows / passive prompts
-        (when (and (not has-choices) (not has-selectable))
+        (when (and (not has-choices) (not has-selectable) (not value-kind))
           (let [run (get-in state [:game-state :run])
                 run-phase (when run (:phase run))
                 my-side (clojure.string/lower-case (or side "runner"))]
@@ -3113,6 +3181,8 @@
             (do
               (println (format "\n🔔 Current Prompt: unchanged since shown above (not a second one) — \"%s\""
                                (:msg prompt)))
+              (when value-kind
+                (println (str "  " (value-prompt-description state prompt))))
               ;; A state claim, not decoration: a seat must not act in a finished game.
               (post-game-prompt-banner! state)
               (when has-choices
@@ -3341,6 +3411,7 @@
   [card]
   (println "Type:" (str (:type card)
                         (when (:subtype card) (str " - " (:subtype card)))))
+  (when (:uniqueness card) (println "Unique: Yes"))
   (when (:faction card) (println "Faction:" (:faction card)))
   (when-let [cost (:cost card)] (println "Cost:" cost))
   (when-let [adv (:advancementcost card)] (println "Advancement Requirement:" adv))
@@ -3535,7 +3606,7 @@
        (show-cards card-names full?)))))
 
 (defn show-card-abilities
-  "Show available abilities for an installed card by name
+  "Show available abilities for an own card in an ability-click zone by name
    Works for both Runner and Corp cards
    Usage: (show-card-abilities \"Smartware Distributor\")
           (show-card-abilities \"Cleaver\")"
@@ -3543,16 +3614,14 @@
   (let [state @state/client-state
         side (:side state)
         corp-viewer? (core/side= "Corp" side)
-        ;; Find card in appropriate location. Use core/side= — client-state stores
-        ;; :side lowercase ("corp"), so a strict (= "Corp" side) is always false
-        ;; and would search the Runner rig, missing every Corp card. (issue #69)
-        card (if corp-viewer?
-               (core/find-installed-corp-card card-name)
-               (core/find-installed-card card-name))
+        ;; Both seats use the same own-card ability lookup. Preserve the
+        ;; existing opponent-card fallback for Runner-usable Corp abilities.
+        card (core/find-ability-card card-name)
         ;; #95: a Runner probing a Corp card (bioroid click-break) used to
         ;; dead-end on "Card not found". Fall back to the opponent's installed
         ;; cards and surface the Runner-usable abilities instead.
-        cross-card (when (and (not card) (not corp-viewer?))
+        cross-card (when (and (not card) (not corp-viewer?)
+                              (zero? (core/ability-title-match-count card-name)))
                      (core/find-installed-corp-card card-name))]
     (cond
       card
@@ -3562,7 +3631,9 @@
         (println (clojure.string/join "" (repeat 70 "=")))
         (if (seq abilities)
           (doseq [[idx ability] (map-indexed vector abilities)]
-            (let [label (or (:label ability) (:cost-label ability) (str "Ability " idx))
+            (let [label (if (pos? (core/installed-title-match-count card-name (if corp-viewer? :corp :runner)))
+                          (or (:label ability) (:cost-label ability) (str "Ability " idx))
+                          (or (:label ability) (:msg ability) (:cost-label ability) (str "Ability " idx)))
                   action-icon (if (:action ability) "[Click] " "")
                   once-str (when (:once ability)
                             (str " (Once " (if (keyword? (:once ability))
@@ -3594,8 +3665,7 @@
       ;; Ambiguity is not absence (#151 item 5): a duplicate title has already
       ;; printed its "❓ Multiple copies" list by the time we get here, and a
       ;; flat not-found beneath it tells the seat its own board is wrong.
-      (core/report-installed-lookup-miss! card-name
-                                          (if corp-viewer? [:corp] [:runner :corp])))))
+      (core/report-ability-lookup-miss! card-name))))
 
 ;; ============================================================================
 ;; High-Level Workflows
@@ -3648,7 +3718,6 @@
         clicks (:click my-state)
         credits (:credit my-state)
         hand (:hand my-state)
-        rig (:rig my-state)
         deck-count (:deck-count my-state)
         ;; The basic actions this side can actually take right now. One value,
         ;; printed below and counted in the total — see the comment there.
@@ -3706,7 +3775,9 @@
           run (:run gs)
           run-phase (:phase run)
           run-window? (and run active-prompt
-                           (not (seq (:choices active-prompt)))
+                           (not (prompts/value-prompt-kind active-prompt))
+                           (not (seq (when (sequential? (:choices active-prompt))
+                                       (:choices active-prompt))))
                            (not (seq (:selectable active-prompt))))]
       (when blocked?
         (println (format "\n⚠️  Active Prompt: %s" (or msg "(no message)")))
@@ -3750,16 +3821,16 @@
                             (:type card)
                             cost-str))))))
 
-    ;; Playable installed abilities
-    (let [all-installed (concat
-                         (get rig :hardware [])
-                         (get rig :program [])
-                         (get rig :resource []))
+    ;; Installed copies precede fallback-zone copies for a shared title.
+    (let [all-installed (if (= side :runner)
+                          (state/installed-runner-cards gs)
+                          [])
+          fallback (state/ability-target-cards gs side)
           playable-abilities (for [card all-installed
                                   [idx ability] (map-indexed vector (:abilities card))
                                   :when (:playable ability)]
                               {:card card
-                               :card-name (core/format-card-name-with-index card all-installed)
+                               :card-name (core/format-card-name-with-index card (concat all-installed fallback))
                                :idx idx
                                :label (:label ability)
                                :cost (:cost-label ability)})]
@@ -3770,7 +3841,21 @@
                           card-name
                           idx
                           label
-                          (if cost (str " (" cost ")") ""))))))
+                          (if cost (str " (" cost ")") "")))))
+      (when (seq fallback)
+        (let [playable (for [card fallback
+                             [idx ability] (map-indexed vector (:abilities card))
+                             :when (:playable ability)]
+                         {:card-name (core/ability-card-reference card gs side)
+                          :idx idx
+                          :label (or (:label ability) (:msg ability) (:cost-label ability))
+                          :cost (:cost-label ability)})]
+          (when (seq playable)
+            (println "\n⚙️  Playable Abilities:")
+            (doseq [{:keys [card-name idx label cost]} playable]
+              (println (format "  - %s: Ability %d - %s%s"
+                               card-name idx label
+                               (if cost (str " (" cost ")") ""))))))))
 
     ;; Runner abilities on Corp cards (e.g., bioroid click-to-break, #95).
     ;; Primary source: the encountered ICE from run state (current-run-ice) —
@@ -3831,9 +3916,10 @@
 
     ;; Return count of playable actions
     (let [card-count (count (filter :playable hand))
-          ability-count (count (for [card (concat (get rig :hardware [])
-                                                  (get rig :program [])
-                                                  (get rig :resource []))
+          ability-count (count (for [card (concat (if (= side :runner)
+                                                   (state/installed-runner-cards gs)
+                                                   [])
+                                                 (state/ability-target-cards gs side))
                                     ability (:abilities card)
                                     :when (:playable ability)]
                                 ability))]
@@ -3906,7 +3992,9 @@
         ;; selectable cards. A passive run priority / paid-ability window has a
         ;; prompt object (sometimes a non-"waiting" :prompt-type) but NO options —
         ;; the next action there is `continue`, not `choose`.
-        has-options? (boolean (or (seq (:choices prompt)) (seq (:selectable prompt))))]
+        has-options? (boolean (or (prompts/value-prompt-kind prompt)
+                                  (seq (when (sequential? (:choices prompt)) (:choices prompt)))
+                                  (seq (:selectable prompt))))]
     (println "\n=== BLOCKER DIAGNOSIS ===")
     (println (format "Side: %s | Turn %s, active: %s | your clicks: %s"
                      (or side "?") (:turn-number ts) (or (:whose-turn ts) "?")
@@ -3929,7 +4017,9 @@
       (do
         (println (format "📋 You have an ACTIONABLE prompt [%s]: %s" ptype (:msg prompt)))
         (println "   → Owner: YOU. Resolve it before any other action.")
-        (println "   → Use: prompt (see choices), then choose <N> / choose-card <N> / choose-value \"<text>\""))
+        (println (if (prompts/value-prompt-kind prompt)
+                   (str "   → Use: " (value-prompt-description cs prompt))
+                   "   → Use: prompt (see choices), then choose <N> / choose-card <N> / choose-value \"<text>\"")))
 
       ;; Passive prompt during a run = a priority / paid-ability window. The next
       ;; action is `continue`, NOT `choose`. This is the branch that used to be

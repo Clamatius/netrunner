@@ -4,7 +4,8 @@
             [ai-state :as state]
             [ai-core :as core]
             [ai-basic-actions :as basic]
-            [ai-prompts :as prompts]))
+            [ai-prompts :as prompts]
+            [jinteki.cards :as cards]))
 
 ;; ============================================================================
 ;; Card Actions
@@ -26,6 +27,12 @@
            (when (and card-cost (pos? card-cost))
              (str ", after " card-cost " to play"))
            ")"))))
+
+(defn- show-pending-prompt!
+  "Use the same renderer as `prompt`, including number and select command hints."
+  []
+  ((requiring-resolve 'ai-display/show-prompt-detailed)
+   @state/client-state {:full? true}))
 
 (defn play-card!
   "Play a card from hand by name or index.
@@ -82,7 +89,8 @@
               ;; Wait and verify action - now returns status map
               (let [result (core/verify-action-in-log card-title card-zone core/action-timeout
                                                       {:pre-log-size initial-log-size
-                                                       :pre-prompt pre-prompt})]
+                                                       :pre-prompt pre-prompt
+                                                       :card-cid (:cid card)})]
                 (case (:status result)
                   :success
                   (let [after-state @state/client-state
@@ -96,10 +104,9 @@
                     (core/show-before-after "⏱️  Clicks" before-clicks after-clicks)
                     ;; Show prompt if card created one (e.g., Jailbreak asking for server)
                     (when (and new-prompt (not (state/waiting-prompt-type? (:prompt-type new-prompt))))
-                      (println (str "   📋 " (:msg new-prompt)))
-                      (when-let [choices (:choices new-prompt)]
-                        (println (str "      Choices: " (clojure.string/join ", "
-                                       (map-indexed #(str %1 "." (core/format-choice %2)) choices))))))
+                      ;; ai-display already owns this renderer and depends on
+                      ;; ai-prompts. Resolve lazily to avoid a namespace cycle.
+                      ((requiring-resolve 'ai-display/show-prompt-detailed) after-state {:full? true}))
                     ;; Show turn indicator only if we won't auto-end (which shows its own)
                     (when (and (> after-clicks 0) (nil? new-prompt))
                       (core/show-turn-indicator))
@@ -111,8 +118,8 @@
 
                   :waiting-input
                   (let [prompt (:prompt result)]
-                    (println (str "⏸️  Played: " card-title " - waiting for input"))
-                    (println (str "   Prompt: " (:msg prompt)))
+                    (println (str "⏸️  Play of " card-title " pending on your prompt:"))
+                    (show-pending-prompt!)
                     (core/show-turn-indicator)
                     (flush)
                     {:status :waiting-input
@@ -185,10 +192,20 @@
    confirmation of the trash — and calling that 'server selection' names a
    decision the seat already made. Nor is the card 'Installed:' yet."
   [card-title normalized-server prompt]
-  (let [;; diffs.clj serializes card-valued choices as {:cid :title ...} maps;
+  (let [wire-prompt (state/get-prompt)]
+    (if (or (nil? wire-prompt) (not= (:eid prompt) (:eid wire-prompt)))
+      (do
+        (println (str "⏳ Install of " card-title ": "
+                      (if wire-prompt
+                        "prompt changed; run 'prompt' for the current decision."
+                        "selection prompt resolved; check board for final install state.")))
+        {:status :prompt-resolved :card-title card-title})
+  (let [prompt wire-prompt
+        ;; diffs.clj serializes card-valued choices as {:cid :title ...} maps;
         ;; a hint must never print raw EDN (guest panel), so only a plain
         ;; string value earns the choose-value line.
-        choices (map #(cond (string? %) % (map? %) (:value %) :else nil) (:choices prompt))
+        choices (map #(cond (string? %) % (map? %) (:value %) :else nil)
+                     (when (sequential? (:choices prompt)) (:choices prompt)))
         sole-choice (when (and (= 1 (count choices)) (string? (first choices)))
                       (first choices))]
     (println (str "⏸️  Install of " card-title " pending - "
@@ -196,15 +213,22 @@
                     ;; Ownership first: a passive waiting prompt is the
                     ;; OPPONENT's decision (guest panel).
                     (state/waiting-prompt-type? (:prompt-type prompt)) "waiting for the opponent"
+                    (and (state/select-prompt-type? (:prompt-type prompt))
+                         (seq (:selectable prompt)))
+                    "choose a card with choose-card <index>; run 'prompt' to see selectable cards."
+                    (state/select-prompt-type? (:prompt-type prompt))
+                    "run 'prompt' to inspect the card selection."
                     sole-choice (str "waiting for your confirmation → choose-value \"" sole-choice "\"")
                     normalized-server "waiting for you to answer a prompt → run 'prompt', then choose-card <N> / choose-value \"<text>\""
-                    :else "waiting for server selection"))))
+                    :else "waiting for server selection")))
   (println (str "   Prompt: " (:msg prompt)))
+  (when-not (state/waiting-prompt-type? (:prompt-type prompt))
+    (show-pending-prompt!))
   (core/show-turn-indicator)
   (flush)
   {:status :waiting-input
    :card-title card-title
-   :prompt prompt})
+   :prompt prompt}))))
 
 (defn- handle-install-error!
   "Handle failed install."
@@ -244,7 +268,8 @@
     ;; Wait and verify action
     (let [result (core/verify-action-in-log card-title card-zone core/action-timeout
                                             {:pre-log-size initial-log-size
-                                             :pre-prompt pre-prompt})]
+                                             :pre-prompt pre-prompt
+                                             :card-cid (:cid card)})]
       (case (:status result)
         :success      (handle-install-success! card-title card-type normalized-server before-clicks before-credits card-cost side overwrite?)
         :waiting-input (handle-install-waiting! card-title normalized-server (:prompt result))
@@ -338,7 +363,7 @@
   (core/report-installed-lookup-miss! card-name scopes))
 
 (defn use-ability!
-  "Use an installed card's ability. Returns status map:
+  "Use an installed card's ability, or an own card in a fallback ability zone. Returns status map:
    - {:status :success} - ability fired
    - {:status :waiting-input :prompt ...} - created a prompt (e.g., choose target)
    - {:status :error :reason ...} - failed
@@ -348,10 +373,7 @@
   [card-name ability-index]
   (let [client-state @state/client-state
         side (:side client-state)
-        ;; Find card in appropriate location based on side
-        card (if (core/side= "Corp" side)
-               (core/find-installed-corp-card card-name)
-               (core/find-installed-card card-name))]
+        card (core/find-ability-card card-name)]
     (if card
       (let [gameid (:gameid client-state)
             card-ref (core/create-card-ref card)
@@ -429,6 +451,7 @@
       ;; issue #95) — route to the runner-ability command instead of
       ;; dead-ending; a Corp card's :abilities aren't the Runner's to use.
       (if-let [corp-card (and (not (core/side= "Corp" side))
+                              (zero? (core/ability-title-match-count card-name))
                               (core/find-installed-corp-card card-name))]
         (if (seq (:runner-abilities corp-card))
           (do
@@ -440,10 +463,7 @@
             {:status :error :reason (str "No runner-abilities on Corp card: " card-name)}))
         ;; A Corp seat searched only its own servers; a Runner seat searched
         ;; its rig AND (for the bioroid fallback just above) the Corp's cards.
-        (ambiguous-or-missing-error card-name
-                                    (if (core/side= "Corp" side)
-                                      [:corp]
-                                      [:runner :corp]))))))
+        (core/report-ability-lookup-miss! card-name)))))
 
 (defn use-runner-ability!
   "Use a Runner-usable ability printed on a Corp card (e.g. bioroid
@@ -608,8 +628,21 @@
                 ;; it does happen and needs blocking.
                 is-ice? (= card-type "ICE")
                 valid-ice-rez? (or (not is-ice?)
-                                   (= run-phase "approach-ice"))]
-            (if (not valid-ice-rez?)
+                                   (= run-phase "approach-ice"))
+                same-rezzed? (some (fn [other]
+                                     (and (:rezzed other)
+                                          (some? (:code card))
+                                          (not= (:cid card) (:cid other))
+                                          (= (:code card) (:code other))))
+                                   (filter #(not (contains? #{"Runner" :runner} (:side %)))
+                                           (mapcat state/card-and-hosted
+                                                   (mapcat #(concat (:ices %) (:content %))
+                                                           (vals (state/corp-servers))))))
+                _ (when same-rezzed? (core/load-cards-from-api!))
+                unique-conflict? (and same-rezzed?
+                                      (:uniqueness (get @cards/all-cards (:title card))))]
+            (cond
+              (not valid-ice-rez?)
               (do
                 (if (nil? run)
                   (do
@@ -619,6 +652,11 @@
                     (println (format "❌ Cannot rez ICE during %s phase" run-phase))
                     (println "   → ICE can only be rezzed during approach-ice phase")))
                 nil)
+              unique-conflict?
+              (do
+                (println (str "❌ Cannot rez " card-name ": this card is unique and another copy is already rezzed."))
+                {:status :error :reason :unique-rez-conflict :card-name card-name})
+              :else
               ;; Ground truth for a rez is the card's own :rezzed flag flipping
               ;; in client state — NOT the log. verify-action-in-log's name
               ;; check scans the last 5 log lines, which routinely already
@@ -845,8 +883,7 @@
               (core/with-cursor {:status :error :reason :unnameable-encounter}))
 
           (not card)
-          (do (println (str "❌ ICE not found installed: " ice-name))
-              (core/with-cursor {:status :error :reason "ICE not found"}))
+          (core/with-cursor (core/report-installed-lookup-miss! ice-name [:corp]))
 
           (not encountering-this?)
           (do (println (format "❌ Cannot fire %s's subroutines: the Runner is not encountering it." (:title card)))
@@ -915,7 +952,7 @@
           (cond
             ;; Card not found
             (not card)
-            (println (str "❌ Card not found installed: " card-name))
+            (core/report-installed-lookup-miss! card-name [:corp])
 
             ;; Would overadvance but flag not set
             (and would-overadvance? (not overadvance?))
@@ -941,8 +978,10 @@
               ;; Note: Card doesn't change zones, so we pass its current zone
               (let [result (core/verify-action-in-log card-name (:zone card) 3000
                                                       {:pre-log-size initial-log-size
-                                                       :pre-prompt pre-prompt})]
-                (if (= :success (:status result))
+                                                       :pre-prompt pre-prompt
+                                                       :card-cid (:cid card)})]
+                (case (:status result)
+                  :success
                   (let [after-state @state/client-state
                         updated-card (core/find-installed-corp-card card-name)
                         after-counters (or (:advance-counter updated-card) 0)
@@ -980,9 +1019,17 @@
                     ;; #103 case this issue exists to protect. An example gets read
                     ;; as the rule.
                     (basic/check-auto-end-turn!))
+                  :waiting-input
+                  (do
+                    (println (str "⏸️  Advance of " card-name " pending on your prompt:"))
+                    (show-pending-prompt!)
+                    (flush)
+                    result)
+                  :error
                   (do
                     (println (str "⚠️  Sent advance command for: " card-name " - but action not confirmed in game log (may have failed)"))
-                    (flush))))))))))))
+                    (flush)
+                    result)))))))))))
 
 (defn advance-card-times!
   "Advance `card-name` up to `n` times, stopping early on failure or when the
@@ -1041,18 +1088,26 @@
                   ;; by the card name appearing in the log (which false-positives
                   ;; on prior scores / "cannot score" messages). Only a real
                   ;; increase in Corp agenda points means the agenda scored.
-                  (core/verify-action-in-log card-name (:zone card) core/action-timeout
-                                             {:pre-log-size initial-log-size
-                                              :pre-prompt pre-prompt})
-                  (let [after-state @state/client-state
+                  (let [verification (core/verify-action-in-log card-name (:zone card) core/action-timeout
+                                                               {:pre-log-size initial-log-size
+                                                                :pre-prompt pre-prompt
+                                                                :card-cid (:cid card)})
+                        after-state @state/client-state
                         after-score (or (get-in after-state [:game-state :corp :agenda-point]) 0)
                         runner-score (or (get-in after-state [:game-state :runner :agenda-point]) 0)]
-                    (if (> after-score before-score)
+                    (cond
+                      (> after-score before-score)
                       (do
                         (println (str "🎯 Scored: " card-name
                                      (when agenda-points (str " (+" agenda-points " points)"))))
                         (println (str "   📊 Score: Corp " after-score " - " runner-score " Runner")))
+                      (= :waiting-input (:status verification))
+                      (do
+                        (println (str "⏸️  Score of " card-name " pending on your prompt:"))
+                        (show-pending-prompt!)
+                        verification)
+                      :else
                       (println (str "⚠️  " card-name " did NOT score (Corp agenda points unchanged at "
                                    before-score "). The engine refused it — check advancement counters/timing.")))))))
             (println (str "❌ Card is not an Agenda: " (:title card) " (type: " (:type card) ")")))
-          (println (str "❌ Card not found installed: " card-name)))))))
+          (core/report-installed-lookup-miss! card-name [:corp]))))))

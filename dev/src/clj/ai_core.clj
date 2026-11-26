@@ -151,7 +151,7 @@
       {:msg (:msg prompt)
        :type (:prompt-type prompt)
        :card-title (get-in prompt [:card :title])
-       :choices-count (count (:choices prompt))})))
+       :choices-count (when (sequential? (:choices prompt)) (count (:choices prompt)))})))
 
 (defn with-prompt-hint
   "Enriches an error result with active prompt info if present.
@@ -400,7 +400,7 @@
    polling). Extracted from verify-action-in-log so the prompt-baseline logic is
    unit-testable without the live atom or wall clock."
   [card-name card-initial-zone
-   {:keys [initial-prompt current-prompt initial-size current-log hand]}]
+   {:keys [initial-prompt current-prompt initial-size current-log hand card-cid]}]
   (let [current-size (count current-log)
         ;; Is the card still sitting in the zone it started in (i.e. hand)?
         card-still-in-hand (some #(and (= (:title %) card-name)
@@ -409,22 +409,34 @@
         card-in-log (let [recent-log (take-last 5 current-log)]
                       (some #(when (string? (:text %))
                                (str/includes? (:text %) card-name))
-                            recent-log))]
+                            recent-log))
+        card-in-new-log (some #(when (string? (:text %))
+                                (str/includes? (:text %) card-name))
+                              (drop initial-size current-log))
+        prompt-card (:card current-prompt)
+        action-prompt? (and (new-prompt? initial-prompt current-prompt)
+                            (not (state/waiting-prompt-type? (:prompt-type current-prompt)))
+                            (or (and prompt-card
+                                     (if (and card-cid (:cid prompt-card))
+                                       (= (str card-cid) (str (:cid prompt-card)))
+                                       (= card-name (:title prompt-card))))
+                                ;; Some location prompts have no :card, but
+                                ;; explicitly name the card still in hand.
+                                (and card-still-in-hand
+                                     (nil? prompt-card)
+                                     (str/includes? (or (:msg current-prompt) "") card-name))))]
     (cond
+      ;; Payment and cost-reduction prompts move the card to :play-area before
+      ;; asking the seat. The new eid plus matching wire :card identifies this
+      ;; action even though hand and log alone look like a timeout.
+      (and action-prompt? (not card-in-new-log))
+      {:status :waiting-input :prompt current-prompt :card-name card-name}
+
       ;; If card moved from hand AND log grew, it's a success
       (and (not card-still-in-hand)
            (or (> current-size initial-size)
                card-in-log))
       {:status :success}
-
-      ;; If card is STILL in hand but a new prompt appeared, it's waiting for
-      ;; input. This MUST be checked before the bare log-grew heuristic below:
-      ;; the click-spend line can land while the location prompt is still open,
-      ;; and reporting :success there is a false "installed".
-      (and card-still-in-hand (new-prompt? initial-prompt current-prompt))
-      {:status :waiting-input
-       :prompt current-prompt
-       :card-name card-name}
 
       ;; If log grew or card appears in log (even without zone change), might be success
       ;; (for Corp hidden cards where card name doesn't show)
@@ -464,7 +476,7 @@
         ;; returns nil), so an un-normalized integer would blow up rather than
         ;; degrade. (Guest review, GPT-5.6.)
         opts (if (map? opts) opts {:pre-log-size opts})
-        {:keys [pre-log-size pre-prompt]} opts
+        {:keys [pre-log-size pre-prompt card-cid]} opts
         initial-size (or pre-log-size (get-log-size))
         ;; A nil pre-prompt is MEANINGFUL: "no prompt was open when the command
         ;; was sent". Reading the baseline here instead (i.e. AFTER the send)
@@ -485,6 +497,7 @@
                            card-name card-initial-zone
                            {:initial-prompt initial-prompt
                             :current-prompt (state/get-prompt)
+                            :card-cid card-cid
                             :initial-size initial-size
                             :current-log (get-in client-state [:game-state :log])
                             :hand (get-in client-state [:game-state side :hand])})))]
@@ -1116,13 +1129,12 @@
    :title (:title card)})
 
 (defn find-installed-card
-  "Find an installed card by title in the rig
+  "Find an installed Runner card by title, including hosted cards on either side.
    Supports [N] suffix for duplicate cards: \"Corroder [1]\"
-   Searches programs, hardware, and resources
+   Searches programs, hardware, and resources through ai-state's installed walk.
    Returns nil and prints disambiguation message if multiple copies and no index specified"
   [card-name]
-  (let [rig (state/runner-rig)
-        all-installed (concat (:program rig) (:hardware rig) (:resource rig))
+  (let [all-installed (state/installed-runner-cards)
         {:keys [title index explicit-index?]} (parse-card-reference card-name)
         matches (filter #(= title (:title %)) all-installed)
         match-count (count matches)]
@@ -1142,6 +1154,151 @@
           (let [zone-name (name (last (:zone card)))]
             (println (format "   → \"%s [%d]\" (%s)" title idx zone-name))))
         nil))))
+
+(declare find-installed-corp-card installed-title-match-count report-installed-lookup-miss! card-server-location)
+
+(defn- installed-ability-matches [title corp?]
+  (filterv #(= title (:title %))
+           (if corp?
+             (let [servers (state/corp-servers)]
+               (concat (mapcat :ices (vals servers))
+                       (mapcat :content (vals servers))))
+             (state/installed-runner-cards))))
+
+(defn- ability-zone-label [card]
+  (if-let [zone (some-> card :zone first)]
+    (case (name zone)
+      "scored" "scored area"
+      "current" "current"
+      "play-area" "play area"
+      (name zone))
+    "identity"))
+
+(defn ability-card-reference
+  "Indexed name for a fallback card, after all same-title installed copies."
+  [card gs side]
+  (let [title (:title card)
+        installed (if (= side :corp)
+                    (let [servers (get-in gs [:corp :servers])]
+                      (concat (mapcat :ices (vals servers)) (mapcat :content (vals servers))))
+                    (state/installed-runner-cards gs))
+        k (count (filter #(= title (:title %)) installed))
+        matches (filterv #(= title (:title %)) (state/ability-target-cards gs side))]
+    (if (> (+ k (count matches)) 1)
+      (str title " [" (+ k (or (first (keep-indexed (fn [idx c]
+                                                    (when (= (:cid c) (:cid card)) idx)) matches))
+                               (.indexOf matches card))) "]")
+      title)))
+
+(defn ability-title-match-count
+  "Count own installed and fallback cards with this title."
+  [card-name]
+  (let [{:keys [title]} (parse-card-reference card-name)]
+    (+ (installed-title-match-count card-name (if (side= "Corp" (:side @state/client-state))
+                                                  :corp :runner))
+       (count (filter #(= title (:title %)) (state/ability-target-cards))))))
+
+(defn find-ability-card
+  "Resolve installed [N] first, followed by own scored, identity, current and
+   play-area copies. Installed-only lookups retain their original resolver."
+  [card-name]
+  (let [corp? (side= "Corp" (:side @state/client-state))
+        {:keys [title index explicit-index?]} (parse-card-reference card-name)
+        installed (installed-ability-matches title corp?)
+        matches (filterv #(= title (:title %)) (state/ability-target-cards))
+        k (count installed)]
+    (cond
+      (and (pos? k) (empty? matches))
+      (if corp? (find-installed-corp-card card-name) (find-installed-card card-name))
+      explicit-index?
+      (if (< index k)
+        (if corp? (find-installed-corp-card card-name) (find-installed-card card-name))
+        (nth matches (- index k) nil))
+      (and (pos? k) (seq matches))
+      (do
+        (println (format "❓ Multiple copies of '%s' in your ability zones (%d found)"
+                         title (+ k (count matches))))
+        (println "   Specify which one:")
+        (doseq [[idx card] (map-indexed vector installed)]
+          (if corp?
+            (println (format "   → \"%s [%d]\" (%s, %s)" title idx
+                             (card-server-location card)
+                             (if (:rezzed card) "rezzed" "unrezzed")))
+            (println (format "   → \"%s [%d]\" (%s)" title idx
+                             (name (last (:zone card)))))))
+        (doseq [[idx card] (map-indexed vector matches)]
+          (println (format "   → \"%s [%d]\" (%s)" title (+ k idx)
+                           (ability-zone-label card))))
+        nil)
+      :else
+      (cond
+          (= 1 (count matches)) (first matches)
+          (> (count matches) 1)
+          (do
+            (println (format "❓ Multiple copies of '%s' in your ability zones (%d found)"
+                             title (count matches)))
+            (println "   Specify which one:")
+            (doseq [[idx card] (map-indexed vector matches)]
+              (println (format "   → \"%s [%d]\" (%s)"
+                               title idx (ability-zone-label card))))
+            nil)
+          :else nil))))
+
+(defn report-ability-lookup-miss!
+  "Report an installed ambiguity unchanged, or a fallback ambiguity/miss."
+  [card-name]
+  (let [{:keys [title index explicit-index?]} (parse-card-reference card-name)
+        corp? (side= "Corp" (:side @state/client-state))
+        installed-scope (if corp? :corp :runner)
+        installed-count (installed-title-match-count card-name installed-scope)
+        n (count (filter #(= title (:title %)) (state/ability-target-cards)))
+        gs (state/get-game-state)
+        mine (get gs (if corp? :corp :runner))
+        foreign? (some #(and (= title (:title %)) (:side %)
+                             (not (side= (if corp? "Corp" "Runner") (:side %))))
+                       (concat [(:identity mine)] (:scored mine) (:current mine) (:play-area mine)))]
+    (cond
+      (and (pos? installed-count) (pos? n) (not explicit-index?))
+      (do (println (str "   Re-run with the [N] suffix, e.g. \"" title " [0]\""))
+          {:status :error :reason (str "Ambiguous: multiple copies of " title " in your ability zones — specify [N]")})
+
+      (and explicit-index? (pos? installed-count) (pos? n)
+           (>= index (+ installed-count n)))
+      (do (println (format "❌ No copy [%d] of '%s' — valid indices are 0..%d."
+                           index title (dec (+ installed-count n))))
+          {:status :error :reason (str "Index out of range: " title)})
+
+      (pos? installed-count)
+      (report-installed-lookup-miss! card-name (if corp? [:corp] [:runner :corp]))
+
+      (and explicit-index? (pos? n))
+      (do (println (format "❌ No copy [%d] of '%s' — valid indices are 0..%d."
+                           index title (dec n)))
+          {:status :error :reason (str "Index out of range: " title)})
+      (> n 1)
+      (do (println (str "   Re-run with the [N] suffix, e.g. \"" title " [0]\""))
+          {:status :error :reason (str "Ambiguous: multiple copies of " title " in your ability zones — specify [N]")})
+      (and (not corp?) (pos? (installed-title-match-count card-name :corp)))
+      (report-installed-lookup-miss! card-name [:runner :corp])
+      :else
+      (do (println (str "❌ No card of yours with a usable ability by that name found in installed cards, your scored area, identity, current, or play area: " card-name))
+          (when foreign?
+            (println "   A same-titled card in one of your zones belongs to the opponent; its abilities are not yours to use."))
+          {:status :error :reason (str "Card not found: " card-name)}))))
+
+(defn installed-runner-reference
+  "Command name for a particular installed Runner card, indexed across both
+   roots when titles repeat. `find-installed-card` uses this same walk/order."
+  [card gs]
+  (let [matches (vec (filter #(= (:title card) (:title %))
+                             (state/installed-runner-cards gs)))]
+    (if (> (count matches) 1)
+      (str (:title card) " ["
+           (or (first (keep-indexed (fn [idx c]
+                                      (when (= (:cid c) (:cid card)) idx))
+                                    matches))
+               (.indexOf matches card)) "]")
+      (:title card))))
 
 (defn- card-server-location
   "Get human-readable server location for a Corp card"
@@ -1240,8 +1397,7 @@
   [card-name scope]
   (let [{:keys [title]} (parse-card-reference card-name)
         installed (case scope
-                    :runner (let [rig (state/runner-rig)]
-                              (concat (:program rig) (:hardware rig) (:resource rig)))
+                    :runner (state/installed-runner-cards)
                     :corp (let [servers (state/corp-servers)]
                             (concat (mapcat :ices (vals servers))
                                     (mapcat :content (vals servers))))
@@ -1553,7 +1709,6 @@
         gs (:game-state client-state)
         runner-state (:runner gs)
         corp-state (:corp gs)
-        rig (:rig runner-state)
         servers (:servers corp-state)]
     {:credits (get-in gs [side :credit])
      :clicks (get-in gs [side :click])
@@ -1568,9 +1723,7 @@
      :deck-size (or (get-in gs [side :deck-count]) (count (get-in gs [side :deck])))
      :discard-size (count (get-in gs [side :discard]))
      :installed-count (if (= side :runner)
-                       (+ (count (:program rig))
-                          (count (:hardware rig))
-                          (count (:resource rig)))
+                       (count (state/installed-runner-cards gs))
                        ;; Corp: count all content + ICE across servers
                        (reduce + (map #(+ (count (:content %))
                                          (count (:ices %)))
@@ -1961,7 +2114,11 @@
   (let [prompt (own-prompt state side)]
     (and prompt
          (not (state/waiting-prompt-type? (:prompt-type prompt)))
-         (or (seq (:choices prompt))
+         (or (number? (:choices prompt))
+             (map? (:choices prompt))
+             (= :credit (:choices prompt))
+             (= "credit" (:choices prompt))
+             (seq (when (sequential? (:choices prompt)) (:choices prompt)))
              (seq (:selectable prompt))))))
 
 (defn opponent-mulligan-pending?
@@ -2552,7 +2709,7 @@
        ;; Guard (#102 item 5): our OWN prompt is a 'waiting' prompt — the engine is
        ;; blocked on the opponent's decision (Runner mid-Wildcat-Strike while the
        ;; Corp picks the mode, marquee 471ef829). Nothing of ours is actionable
-       ;; until it clears: has-prompt? already excludes it and send-continue!'s
+       ;; until it clears: has-prompt? already excludes it and pass-priority!'s
        ;; #75 chokepoint refuses to pass under it. But my-turn-to-act? is true for
        ;; the whole of our turn, so `wait --since` returned instantly and
        ;; repeatedly with :my-turn / '(no new entries)'. Everything below that

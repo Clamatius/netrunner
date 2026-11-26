@@ -1,6 +1,7 @@
 (ns ai-state
   "Client state management and diff application for AI WebSocket connection"
   (:require [differ.core :as differ]
+            [clojure.string :as str]
             [ai-debug :as debug]))
 
 ;; ============================================================================
@@ -33,7 +34,10 @@
 ;;
 ;; LIFETIME. ai-runs/reset-strategy! clears this at the START of run! and
 ;; monitor-active-run!, NOT at the end of a run — so on its own the set outlives
-;; the run that created it. That was survivable while only the run loops read it
+;; the run that created it. (monitor-active-run! keeps ONE key across its reset:
+;; the named :tank set, while a run or encounter is live — a mid-run `continue`
+;; used to wipe a `tank` the seat had already given, #274. See
+;; ai-runs/live-tank-to-keep for the bound and its residual.) That was survivable while only the run loops read it
 ;; (they reset before use); it is NOT survivable now that the display reads it to
 ;; assert "you have already tanked this ICE": tank Tithe, let the run end, start
 ;; another run through a run EVENT (Jailbreak/Conduit enter via continue-run! and
@@ -478,6 +482,68 @@
 (defn corp-clicks [] (clicks-for-side :corp))
 (defn corp-hand-count [] (hand-count-for-side :corp))
 
+(defn card-and-hosted
+  "A visible card and all of its recursively hosted cards."
+  [card]
+  (tree-seq #(seq (:hosted %)) :hosted card))
+
+(defn installed-runner-cards
+  "All Runner-installed cards in a wire game state, including recursive guests
+   on rig cards and Corp server cards. Hosted but parked cards are excluded.
+
+   Mirrors game.core.board/all-installed-runner. diffs/servers-summary places
+   :hosted under each ICE/content card; diffs/card-summary retains :installed,
+   :side and :host on the Runner's own guests, even on unrezzed Corp ICE."
+  ([] (installed-runner-cards (get-game-state)))
+  ([gs]
+   (let [rig (get-in gs [:runner :rig])
+         servers (get-in gs [:corp :servers])
+         rig-roots (mapcat #(get rig % []) [:program :hardware :resource])
+         corp-roots (mapcat (fn [server] (concat (:ices server) (:content server)))
+                            (vals servers))
+         walk card-and-hosted]
+     (vec (concat rig-roots
+                  (filter #(and (:installed %)
+                                (contains? #{"Runner" :runner} (:side %)))
+                          (mapcat walk (concat (mapcat :hosted rig-roots)
+                                               (mapcat :hosted corp-roots)))))))))
+
+(defn ability-target-cards
+  "Own non-installed cards whose UI click can open the ordinary ability menu.
+   Installed lookup and its [N] numbering remain with the existing resolvers."
+  ([] (ability-target-cards (get-game-state) (my-side-kw)))
+  ([gs side]
+   (let [mine (get gs side)
+         roots (concat [(:identity mine)]
+                       (:scored mine)
+                       (:current mine)
+                       (:play-area mine))]
+     (vec (filter #(and side (:title %)
+                        (or (nil? (:side %))
+                            (= (name side) (some-> (:side %) name str/lower-case))))
+                  roots)))))
+
+(defn runner-host-label
+  "Visible host of an installed Runner card. Name unrezzed Corp ICE by position."
+  [gs card]
+  (when-let [host-cid (get-in card [:host :cid])]
+    (or (some (fn [[server-key server]]
+                (or (some (fn [[idx ice]]
+                            (when (= host-cid (:cid ice))
+                              (str (if (:rezzed ice) (or (:title ice) "ICE") "unrezzed ICE")
+                                   " #" idx " " (str/upper-case (name server-key)))))
+                          (map-indexed vector (:ices server)))
+                    (some (fn [[idx content]]
+                            (when (= host-cid (:cid content))
+                              (str (if (:rezzed content)
+                                     (or (:title content) "card")
+                                     "unrezzed card")
+                                   " #" idx " " (str/upper-case (name server-key)))))
+                          (map-indexed vector (:content server)))))
+              (get-in gs [:corp :servers]))
+        (some (fn [host] (when (= host-cid (:cid host)) (:title host)))
+              (installed-runner-cards gs)))))
+
 (defn- card-credit-counters
   "Recursively collect {:title :credits} for a card and any cards hosted on it
    that carry a positive :credit counter."
@@ -501,26 +567,14 @@
    what's hosted without over-claiming what's spendable."
   ([] (runner-hosted-credits (get-game-state)))
   ([gs]
-   (let [rig (get-in gs [:runner :rig])
-         cards (concat (:program rig) (:hardware rig) (:resource rig)
-                       (get-in gs [:runner :play-area]))
-         sources (vec (mapcat card-credit-counters cards))]
+   (let [installed (installed-runner-cards gs)
+         sources (vec (concat (keep (fn [card]
+                                      (let [n (get-in card [:counter :credit] 0)]
+                                        (when (pos? n) {:title (or (:title card) "Unknown") :credits n})))
+                                    installed)
+                              (mapcat card-credit-counters (get-in gs [:runner :play-area]))))]
      {:total (reduce + 0 (map :credits sources))
       :sources sources})))
-
-(defn- card-virus-counters
-  "Recursively collect {:title :virus} for a card and any cards hosted on it that
-   carry a positive :virus counter. Hosted cards count: a Leech on a Leprechaun
-   is still the Leech whose counters the run budget depends on."
-  [card]
-  ;; PRESENT, not positive: a Leech that has spent its last counter keeps
-  ;; :virus 0, and dropping it makes the line say "no virus programs" when the
-  ;; truth is "a virus program with nothing left" — a different plan (guest
-  ;; re-review). Same rule as the compact board's counter suffix.
-  (let [n (get-in card [:counter :virus])
-        here (when n [{:title (or (:title card) "Unknown") :virus n}])
-        hosted (mapcat card-virus-counters (:hosted card))]
-    (concat here hosted)))
 
 (defn runner-virus-counters
   "Virus counters on the Runner's installed cards, as
@@ -534,9 +588,13 @@
    programs a total cannot be budgeted against either."
   ([] (runner-virus-counters (get-game-state)))
   ([gs]
-   (let [rig (get-in gs [:runner :rig])
-         cards (concat (:program rig) (:hardware rig) (:resource rig))
-         sources (vec (mapcat card-virus-counters cards))]
+   ;; Presence, including zero, matters: a spent Leech is still installed.
+   (let [sources (vec (keep (fn [card]
+                              (when-let [n (get-in card [:counter :virus])]
+                                (cond-> {:title (or (:title card) "Unknown") :virus n}
+                                  (runner-host-label gs card)
+                                  (assoc :host-label (runner-host-label gs card)))))
+                            (installed-runner-cards gs)))]
      {:total (reduce + 0 (map :virus sources))
       :sources sources})))
 
@@ -615,23 +673,20 @@
 
      DO NOT read that list as chain coverage. It is the list of callers, not of
      senders, and a draft of it claimed the chain was covered — which a review
-     seat refuted at the line (#301 round 1). Senders that reach the wire WITHOUT
-     consulting this predicate, as of #301:
+     seat refuted at the line (#301 round 1). What covers the SENDERS is one
+     gate, which an earlier version of this docstring asked for: every client-automated `continue` now goes through
+     ai-run-pass/pass-priority!, which consults this predicate (after
+     `waiting-prompt-type?`) at send time, and the Corp's automated fire asks the
+     same question through ai-run-pass/own-prompt-surface. The per-handler
+     clauses above are now redundant copies, kept until a game series has run on
+     the gate. Still unguarded, and NOT a continue: `handle-runner-tactics` acts
+     with abilities the engine itself refuses over a prompt (#297, deferred).
 
-       `handle-runner-tactics`        no prompt guard at all (#297)
-       `handle-runner-approach-ice`   `has-real-decision?` / waiting only
-       the Corp handlers' `send-continue!` sites (ai-run-corp-handlers)
-
-     `handle-paid-ability-window` is no longer on that list: since #303 piece 1 it
-     consults this predicate (plus `waiting-prompt-type?`) to tell our own
-     unanswered prompt from a genuine opponent wait, and reports the first
-     truthfully in a terminal status. It still CLAIMS the tick rather than
-     declining, because the senders above remain unguarded — which is the same
-     reason `surface-blocking-prompt` (ai-runs) still exists.
-
-     Before adding this predicate to a fourth window, check what the chain does
-     AFTER the decline, and prefer collapsing the senders onto one gate over a
-     fifth hand-maintained copy of this clause.
+     `handle-paid-ability-window` consults this predicate (plus
+     `waiting-prompt-type?`) since #303 piece 1 to tell our own unanswered prompt
+     from a genuine opponent wait, and reports the first truthfully in a
+     terminal status. It still CLAIMS the tick rather than declining; #305
+     closes as \"keeps claiming the tick, nothing left to guard\".
 
      Callers at a both-pass window depend on the {nil, :run} admission for more
      than exactness: an empty window has no prompt, a seat at a run window holds
@@ -1230,21 +1285,25 @@
 
 (defn runner-programs
   "Returns runner's installed programs. Returns [] if unavailable."
-  []
-  (let [programs (:program (runner-rig))]
-    (if (sequential? programs) (vec programs) [])))
+  ([] (runner-programs (get-game-state)))
+  ([gs]
+   (let [roots (get-in gs [:runner :rig :program])]
+     (vec (filter #(or (= "Program" (:type %)) (some #{%} roots))
+                  (installed-runner-cards gs))))))
 
 (defn runner-hardware
   "Returns runner's installed hardware. Returns [] if unavailable."
   []
-  (let [hardware (:hardware (runner-rig))]
-    (if (sequential? hardware) (vec hardware) [])))
+  (let [roots (:hardware (runner-rig))]
+    (vec (filter #(or (= "Hardware" (:type %)) (some #{%} roots))
+                 (installed-runner-cards)))))
 
 (defn runner-resources
   "Returns runner's installed resources. Returns [] if unavailable."
   []
-  (let [resources (:resource (runner-rig))]
-    (if (sequential? resources) (vec resources) [])))
+  (let [roots (:resource (runner-rig))]
+    (vec (filter #(or (= "Resource" (:type %)) (some #{%} roots))
+                 (installed-runner-cards)))))
 
 ;; === Run State ===
 

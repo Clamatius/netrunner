@@ -39,6 +39,7 @@ test:
 	@echo "Running unit tests..."
 	lein test \
 	  ai-ability-legality-test \
+	  ai-ability-zones-test \
 	  ai-actions-sad-path-test \
 	  ai-actions-test \
 	  ai-basic-actions-test \
@@ -50,11 +51,14 @@ test:
 	  ai-heartbeat-test \
 	  ai-heuristic-corp-test \
 	  ai-heuristic-runner-test \
+	  ai-hosted-runner-test \
 	  ai-loop-sync-test \
 	  ai-phase-window-test \
+	  ai-prompt-values-test \
 	  ai-prompts-test \
 	  ai-pure-functions-test \
 	  ai-run-corp-decisions-test \
+	  ai-run-priority-repro-test \
 	  ai-runs-test \
 	  ai-stall-test \
 	  ai-state-test \
@@ -69,6 +73,7 @@ test:
 	  checkout-target-test \
 	  continue-run-rez-test \
 	  game.ai-ability-legality-test \
+	  game.ai-ability-zones-wire-test \
 	  game.ai-approach-unrezzed-wire-test \
 	  game.ai-corp-pass-ledger-wire-test \
 	  game.ai-duplicate-continue-test \
@@ -78,7 +83,9 @@ test:
 	  game.ai-hosted-card-ref-test \
 	  game.ai-hosted-rig-wire-test \
 	  game.ai-pay-all-test \
+	  game.ai-pending-card-action-wire-test \
 	  game.ai-phase-windows-test \
+	  game.ai-prompt-values-wire-test \
 	  game.ai-send-ack-wire-test \
 	  game.ai-upgrade-rez-timing-test \
 	  game.ai-waiting-prompt-test \
