@@ -52,8 +52,8 @@ gone back to the model (i.e. you acted):
 Every message ends `[dev/match <tag>]`. They go to dev/umpire-ping's topic
 (`https://ntfy.sh/ai-netrunner-qualified-animal`); `MATCH_NTFY_URL` overrides.
 
-**`logs/NO-WAKE` silences them** (same switch as `umpire-ping --wake`): it
-exists now, so **delete it to be notified**. While it exists each would-be
+**`logs/NO-WAKE` silences them** (same switch as `umpire-ping --wake`): create
+it to play without being paged, delete it to be notified. While it exists each would-be
 send is logged as `notification NOT sent (logs/NO-WAKE exists)` and the HUMAN
 SEAT block says SILENCED. `MATCH_NTFY_IGNORE_NO_WAKE=1` lifts it only for a
 loopback URL (that is how the proofs fired into a local stub).
