@@ -1,8 +1,10 @@
 # Playing a model yourself (HITL)
 
-You sit at the web UI; `dev/match` seats and babysits the model. Verified
-2026-11-13 with a PROXY human (the spare AI client driven by the heuristic bot),
-not a browser: `logs/match/hitl-proof-1` (you=Corp, default decks, Luna won
+You sit at the web UI; `dev/match` seats and babysits the model. Verified in a
+real browser 2026-11-26 (`logs/match/browser-dry-1`, human Runner vs Luna,
+default decks, two turns: login, lobby join, mulligan, a run into ICE, an HQ
+access and trash, chat, end turn, stop, replay). Before that, 2026-11-13, with a
+PROXY human (the spare AI client driven by the heuristic bot): `logs/match/hitl-proof-1` (you=Corp, default decks, Luna won
 9-4) and `hitl-proof-2` (you=Runner, the Constructed lists below, Luna won 8-0).
 Anything marked UNVERIFIED was not exercised.
 
@@ -63,8 +65,9 @@ loopback URL (that is how the proofs fired into a local stub).
 - Model looks asleep: type anything containing `ping` in game chat.
 - Stop: Ctrl-C the launcher (or `kill -TERM <pid>`): it stops the seat and
   babysitter it started, writes result.json (`interrupted`), leaves the lobby
-  open; `dev/save-replay.sh <gameid>` (or the next dev/match) saves the replay.
-  Stub-tested; UNVERIFIED live.
+  open. Then click **Leave Game** in the browser FIRST and run
+  `dev/save-replay.sh <gameid>` after: while you are still seated it reports
+  "No replay persisted". Verified live 2026-11-26.
 
 ## Where things land
 
@@ -85,5 +88,11 @@ loopback URL (that is how the proofs fired into a local stub).
 - The model's `peer-status` cannot see you; its brief says to ignore that.
 - Issue #327: the web UI's counter selector offers only 0 on cards like
   Sealed Vault (not in System Gateway).
-- UNVERIFIED with a real browser: login, lobby join, deck pick, play, and
-  chat `ping` from the web client (the proxy joined via send_command).
+- The default lobby is "System Gateway: Intermediate" (the intermediate
+  teaching decks, to 7 points). The launcher has no flag for the Beginner
+  teaching decks yet.
+- Chat from the web client reaches the model as a game-log line with no
+  speaker name. Whether `ping` wakes a model that is truly asleep is still
+  UNVERIFIED (the dry run ended its turn right after pinging).
+- Still UNVERIFIED in a browser: a Constructed deck pick, a new account, a
+  second machine on the LAN, and a whole game to the end.
