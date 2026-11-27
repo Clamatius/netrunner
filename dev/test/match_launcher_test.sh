@@ -73,10 +73,10 @@ side="$1"; cmd="${2:-}"; shift 2 2>/dev/null || shift
 echo "$side $cmd HB=${HEARTBEAT_DIR:-default} $*" >> "$ST/calls.log"
 ev() { echo "$*" >> "$ST/events.log"; }
 case "$cmd" in
-  game-over-status) cat "$ST/status" ;;
+  game-over-status) if [[ -f "$ST/status-$side" ]]; then cat "$ST/status-$side"; else cat "$ST/status"; fi ;;
   eval)
     case "$1" in
-      *'"GAMEID"'*)      echo "GAMEID $(cat "$ST/gameid")" ;;
+      *'"GAMEID"'*)      if [[ -f "$ST/gameid-$side" ]]; then echo "GAMEID $(cat "$ST/gameid-$side")"; else echo "GAMEID $(cat "$ST/gameid")"; fi ;;
       *'"CORPKEEP"'*)    echo "CORPKEEP $(cat "$ST/keep")" ;;
       *'"PROGRESS"'*)    echo "PROGRESS $(cat "$ST/progress")" ;;
       *'"MATCHRESULT"'*) echo "MATCHRESULT $(cat "$ST/result")"; echo nil ;;
@@ -94,7 +94,7 @@ case "$cmd" in
   bot-loop) ev "bot-loop $side $*"; echo "🔁 Autonomous loop launched for $side" ;;
   bot-loop-status) [[ -f "$ST/bot-done-$side" ]] && echo "Loop done? true -> x" || echo "Loop done? false" ;;
   select-deck) ev "select-deck $side $*"; echo "✅ Deck selected" ;;
-  create-game) ev "sc $side $cmd $*"; echo "5ca1ab1e-0000-4000-8000-000000000001" > "$ST/gameid" ;;
+  create-game) ev "sc $side $cmd $*"; rm -f "$ST"/gameid-* "$ST"/status-*; echo "5ca1ab1e-0000-4000-8000-000000000001" > "$ST/gameid" ;;
   *) ev "sc $side $cmd $*" ;;
 esac
 exit 0
@@ -104,6 +104,7 @@ EOF
 ST="$(cd "$(dirname "$0")/.." && pwd)/state"
 echo "reset CORP_DECK=${CORP_DECK:-} RUNNER_DECK=${RUNNER_DECK:-}" >> "$ST/events.log"
 [[ -f "$ST/reset-fails" ]] && { echo "reset stub: failing"; exit 1; }
+rm -f "$ST"/gameid-* "$ST"/status-*
 echo "5ca1ab1e-0000-4000-8000-000000000001" > "$ST/gameid"
 echo "AWAITING-START turn=0 next-player=corp blocked=my-mulligan" > "$ST/status"
 exit 0
@@ -111,7 +112,7 @@ EOF
     cat > "$T/dev/save-replay.sh" <<'EOF'
 #!/usr/bin/env bash
 D="$(cd "$(dirname "$0")" && pwd)"; ST="$D/../state"
-echo "save-replay $*" >> "$ST/events.log"
+echo "save-replay $* flush=${SAVE_REPLAY_FLUSH_SECS:-default}" >> "$ST/events.log"
 echo '{"history":[]}' > "$D/replays/$1.json"
 echo "✅ Replay saved: $D/replays/$1.json"
 EOF
@@ -214,7 +215,7 @@ run_match() {
     OUT=$(cd "$T" && PATH="$T/bin:$PATH" MATCH_TEST_STATE="$ST" CODEX_HOME="$T/codex" \
           CLAUDE_TOKEN_FILE="$T/token" ASKMODEL="$T/bin/askmodel" \
           MATCH_NTFY_URL="${NTFY_T:-$NTFY_STUB}" MATCH_NTFY_IGNORE_NO_WAKE="${IGN:-}" MATCH_POLL_SECS=0.2 MATCH_KEEP_SECS="${KEEP:-8}" MATCH_STALL_SECS="${STALL:-2}" \
-          MATCH_REPORT_GRACE_SECS=3 MATCH_HUMAN_JOIN_SECS=5 MATCH_MAX_SECS="${MAXS:-40}" \
+          MATCH_REPORT_GRACE_SECS=3 MATCH_HUMAN_JOIN_SECS=5 MATCH_HUMAN_LEAVE_SECS=7 MATCH_MAX_SECS="${MAXS:-40}" \
           timeout 90 "$T/dev/match" "$@" 2>&1); CODE=$?
 }
 rj() { python3 -c 'import json,sys
@@ -295,6 +296,7 @@ check "completed: runner report text" grep -q "runner report from claude stub" "
 check "completed: duration/started/ended present" bash -c "[[ '$(rj g1 duration_s)' =~ ^[0-9]+$ && '$(rj g1 started)' == *Z && '$(rj g1 ended)' == *Z ]]"
 check "completed: git_sha recorded" bash -c "[[ -n '$(rj g1 git_sha)' && '$(rj g1 git_sha)' != null ]]"
 check "completed: decks reached reset" grep -qF "reset CORP_DECK=$T/dev/decks/corp.edn RUNNER_DECK=$T/dev/decks/runner.edn" "$ST/events.log"
+check "completed: no human seat → the replay export keeps its own short wait" grep -qxF "save-replay $GID flush=default" "$ST/events.log"
 check "completed: replay saved AFTER the seats" bash -c "(( $(line_of "$ST/events.log" "seat-exit runner") < $(line_of "$ST/events.log" "save-replay $GID") ))"
 check "completed: claude seat got the token in env" grep -q "claude-token-set runner" "$ST/events.log"
 check "completed: token never in the seat script" bash -c "! grep -q fake-oauth '$R/seat-runner.sh'"
@@ -436,6 +438,29 @@ check "live game + --force: completes" eq "$(rj g12 outcome)" completed
 check "live game + --force: old replay flushed BEFORE the reset" \
     bash -c "(( $(line_of "$ST/events.log" "save-replay $PREV") < $(line_of "$ST/events.log" "reset CORP_DECK") ))"
 
+# #336: a client that LEFT its game keeps the last board for inspection, so its
+# status still reads as a live game. It holds no gameid: nothing to refuse.
+mk_tree leftgame
+echo "AWAITING-START turn=2 next-player=runner" > "$ST/status-corp"; echo nil > "$ST/gameid-corp"
+echo nil > "$ST/gameid-runner"
+seat corp "$KEEP_THEN_PLAY"; seat runner "$WIN_SOON"
+run_match --corp luna --runner luna --tag g11b
+check "left game: not refused, completes without --force" eq "$(rj g11b outcome)" completed
+check "left game: says why it is not live" grep -qF "the corp client has left that game" "$T/logs/match/g11b/launcher.log"
+check "left game: no replay flush for a game nobody holds" bash -c "! grep -q 'save-replay $PREV' '$ST/events.log'"
+# A REPL that does not answer the gameid question is not known to have left.
+mk_tree leftunknown
+echo "AWAITING-START turn=2 next-player=runner" > "$ST/status-corp"; : > "$ST/gameid-corp"
+run_match --corp luna --runner luna --tag g11c
+check "live status, gameid unreadable: still refused" eq "$(rj g11c outcome)" launch-failed
+# The previous game can live on the Runner client only (the Corp was a human).
+mk_tree prevrunner
+echo nil > "$ST/gameid-corp"; echo "GAME-OVER winner=corp turn=14" > "$ST/status-runner"
+seat corp "$KEEP_THEN_PLAY"; seat runner "$WIN_SOON"
+run_match --corp luna --runner luna --tag g11d
+check "previous game on the runner client only: its replay is flushed before the reset" \
+    bash -c "(( $(line_of "$ST/events.log" "save-replay $PREV") < $(line_of "$ST/events.log" "reset CORP_DECK") ))"
+
 mk_tree quota
 echo 85 > "$ST/quota"
 run_match --corp luna --runner luna --tag g13
@@ -488,6 +513,10 @@ check "human: join instructions" bash -c "[[ \"\$1\" == *'HUMAN SEAT — you are
 check "human: brief title" eq "$(sed -n 1p "$R/brief-corp.md")" "# Human match — you are the CORP (GPT-6 Luna) vs a human player (Runner)"
 check "human: brief warns peer-status cannot see a human" grep -q "it cannot see a human" "$R/brief-corp.md"
 check "human: result records the human seat" eq "$(rj g16 runner.seat)/$(rj g16 runner.backend)" human/web
+# #336: the server writes the replay when the LAST player leaves, and the human
+# is still seated at game over: say so, and wait for them instead of giving up.
+check "human: replay export waits for the human to leave" grep -qxF "save-replay $GID flush=7" "$ST/events.log"
+check "human: told to click Leave Game" grep -qF "click Leave Game in the browser now (the replay is written when the last player leaves; waiting up to 7s)" "$R/launcher.log"
 
 mk_tree humanwait
 run_match --corp luna --runner human --tag g17
