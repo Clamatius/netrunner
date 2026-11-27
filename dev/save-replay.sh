@@ -38,8 +38,13 @@ WEB_PORT="${WEB_SERVER_PORT:-1042}"
 DB="netrunner"
 
 GAMEID="${1:-}"
+# How long to wait for the server's write after leaving (default 15). Setting it
+# at all also means "the game may be one no AI client is seated in any more":
+# then the script only looks for the replay instead of refusing (dev/match does
+# this while it waits for a human to click Leave Game).
 FLUSH_SECS="${SAVE_REPLAY_FLUSH_SECS:-15}"
 [[ "$FLUSH_SECS" =~ ^[0-9]+$ ]] || { echo "❌ SAVE_REPLAY_FLUSH_SECS must be a whole number of seconds: $FLUSH_SECS" >&2; exit 1; }
+FLUSH_SECS=$((10#$FLUSH_SECS))
 
 # The gameid the seats are currently in — used as the default, and to gate the
 # flush (we can only flush by leaving the lobby the clients are actually seated
@@ -48,13 +53,18 @@ FLUSH_SECS="${SAVE_REPLAY_FLUSH_SECS:-15}"
 # rather than tripping `set -e`.
 # Either client can be the one seated: in a game against a human only ONE AI
 # client sits, and with a human Corp it is the Runner client (#336: asking the
-# corp client alone answered "the seats aren't in it" for that game).
-CUR_GAMEID=""
-for side in corp runner; do
-    CUR_GAMEID=$("$SCRIPT_DIR/send_command" "$side" eval '(str (:gameid @ai-state/client-state))' 2>/dev/null | tail -1 | tr -d '"\n ' || true)
-    [[ "$CUR_GAMEID" == "nil" ]] && CUR_GAMEID=""
-    [[ -n "$CUR_GAMEID" ]] && break
-done
+# corp client alone answered "the seats aren't in it" for that game). Keep each
+# side's answer: the flush below leaves ONLY the sides that hold the game asked
+# for, because leave-game on a client with no local gameid discovers and leaves
+# whatever lobby the SERVER seats it in, which can be a different live game.
+held_gameid() {
+    local g
+    g=$("$SCRIPT_DIR/send_command" "$1" eval '(str (:gameid @ai-state/client-state))' 2>/dev/null | tail -1 | tr -d '"\n ' || true)
+    [[ "$g" == "nil" ]] && g=""
+    printf '%s' "$g"
+}
+HELD_corp=$(held_gameid corp); HELD_runner=$(held_gameid runner)
+CUR_GAMEID="${HELD_corp:-$HELD_runner}"
 
 [[ -z "$GAMEID" ]] && GAMEID="$CUR_GAMEID"
 if [[ -z "$GAMEID" ]]; then
@@ -73,6 +83,9 @@ fi
 # so a short id that isn't the current game's prefix needs the full UUID.
 # >=8 chars: a 1-2 char prefix meant for ANOTHER game could collide with the
 # current one, get rewritten, and flush (leave) the wrong lobby (guest review).
+for held in "$HELD_corp" "$HELD_runner"; do
+    [[ -n "$held" && ${#GAMEID} -ge 8 && "$held" == "$GAMEID"* ]] && { CUR_GAMEID="$held"; break; }
+done
 if [[ -n "$CUR_GAMEID" && "$GAMEID" != "$CUR_GAMEID" && ${#GAMEID} -ge 8 && "$CUR_GAMEID" == "$GAMEID"* ]]; then
     echo "ℹ️  Expanding gameid prefix $GAMEID → $CUR_GAMEID"
     GAMEID="$CUR_GAMEID"
@@ -113,33 +126,43 @@ has_replay() {
     fi
 }
 
-if [[ "$(has_replay)" != "yes" ]]; then
-    # Flushing means leaving the lobby — only valid for the game the seats are
-    # actually in. Refuse to leave for a different gameid (it would close the
-    # wrong lobby and still never flush the one asked for).
-    if [[ "$GAMEID" != "$CUR_GAMEID" ]]; then
+persisted=$(has_replay)
+if [[ "$persisted" != "yes" ]]; then
+    # Flushing means leaving the lobby — only valid for a side that is actually
+    # seated in THIS game (leaving on any other side could close another lobby
+    # and still never flush the one asked for).
+    seated=()
+    [[ "$HELD_corp" == "$GAMEID" ]] && seated+=(corp)
+    [[ "$HELD_runner" == "$GAMEID" ]] && seated+=(runner)
+    if (( ${#seated[@]} == 0 )) && [[ -z "${SAVE_REPLAY_FLUSH_SECS:-}" ]]; then
         echo "❌ No persisted replay for $GAMEID, and the seats aren't in it" \
-             "(current: ${CUR_GAMEID:-none})." >&2
+             "(corp: ${HELD_corp:-none}, runner: ${HELD_runner:-none})." >&2
         echo "   Can't flush a game the seats have left — re-run with that game active," >&2
         echo "   or it may still be flushing from an inactivity timeout." >&2
         echo "   A human still seated in the browser keeps the lobby open: once they click" >&2
         echo "   Leave Game the replay is written, and this command then exports it." >&2
         exit 1
     fi
-    echo "🎬 Flushing replay for $GAMEID (leaving both seats to close the lobby)..."
-    # close-lobby! only fires on the LAST leave, so leave both; order doesn't matter.
-    "$SCRIPT_DIR/send_command" runner leave-game >/dev/null 2>&1 || true
-    "$SCRIPT_DIR/send_command" corp   leave-game >/dev/null 2>&1 || true
-    # How long to wait for the write. A human seated in the browser keeps the
-    # lobby open until they click Leave Game, so dev/match raises this for a
-    # human game (SAVE_REPLAY_FLUSH_SECS).
+    if (( ${#seated[@]} > 0 )); then
+        echo "🎬 Flushing replay for $GAMEID (leaving: ${seated[*]}; the last player out closes the lobby)..."
+        for side in "${seated[@]}"; do
+            "$SCRIPT_DIR/send_command" "$side" leave-game >/dev/null 2>&1 || true
+        done
+    else
+        echo "🎬 No AI client is seated in $GAMEID; looking for its replay..."
+    fi
+    # One look, then one per second until the budget is spent. A human seated in
+    # the browser keeps the lobby open until they click Leave Game.
     flush_deadline=$(( $(date +%s) + FLUSH_SECS ))
-    while [[ "$(has_replay)" != "yes" ]] && (( $(date +%s) < flush_deadline )); do
+    while :; do
+        persisted=$(has_replay)
+        [[ "$persisted" == "yes" ]] && break
+        (( $(date +%s) < flush_deadline )) || break
         sleep 1
     done
 fi
 
-if [[ "$(has_replay)" != "yes" ]]; then
+if [[ "$persisted" != "yes" ]]; then
     echo "❌ No replay persisted for $GAMEID after flush." >&2
     echo "   Check: created with :save-replay true? reached GAME-OVER? both seats left?" >&2
     echo "   A human still seated in the browser keeps the lobby open: click Leave Game," >&2

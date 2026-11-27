@@ -74,8 +74,11 @@ loopback URL (that is how the proofs fired into a local stub).
   the replay only when the last player leaves. Leave later than that and
   result.json says `"replay": null`; `dev/save-replay.sh <gameid>` still
   exports it afterwards. UNVERIFIED live (stubbed tests only).
-- After a stopped or finished game the next `dev/match` needs no `--force`: a
-  client that has left its game is no longer taken for a live one.
+- Once the model's client has left a game (the launcher's replay step, or
+  `dev/save-replay.sh`), the next `dev/match` needs no `--force`. A game you
+  stopped with Ctrl-C and did not save is still live and is still refused.
+- Ctrl-C while the launcher waits for the replay keeps the result (`completed`,
+  `"replay": null`).
 
 ## Where things land
 
