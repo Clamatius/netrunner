@@ -1337,7 +1337,8 @@
     (with-redefs [state/get-cursor (fn [] 146)]
       (with-mock-state (mock-game "runner" initiation-corp-passed)
         (let [result (core/wait-for-relevant-diff {:since 140 :timeout 0 :verbose false})]
-          (is (= :already-advanced (:status result)) (str "got: " result))))))
+          (is (= :already-advanced (:status result)) (str "got: " result))
+          (is (= :run-started (:reason result)) (str "got: " result))))))
   (testing "#334: nobody has passed yet -> the Runner owes its pass"
     (is (= :my-run-window (:reason (wait-now "runner" initiation-fresh)))))
   (testing "#334: the Runner already passed -> waiting on the Corp; no wake"
@@ -1348,8 +1349,9 @@
   (testing "#334 (advisor pass): the Runner passed initiation first -> the Corp owes the pass and must wake"
     (let [result (wait-now "corp" initiation-runner-passed)]
       (is (= :my-run-window (:reason result)) (str "got: " result))))
-  (testing "#334: nobody has passed yet -> the Corp may pass first; it wakes"
-    (is (= :my-run-window (:reason (wait-now "corp" initiation-fresh)))))
+  (testing "#334 (advisor pass 2): nobody has passed yet -> the Runner goes first; the Corp's handlers send nothing here, so no wake"
+    (let [result (wait-now "corp" initiation-fresh)]
+      (is (= :timeout (:status result)) (str "got: " result))))
   (testing "#334: the Corp already passed -> waiting on the Runner; no wake"
     (let [result (wait-now "corp" initiation-corp-passed)]
       (is (= :timeout (:status result)) (str "got: " result)))))

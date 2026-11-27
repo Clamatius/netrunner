@@ -2398,14 +2398,17 @@
              (and side (side= (name owner) (name side))))))
 
 (defn- owes-initiation-pass?
-  "True when a run is at the INITIATION step and THIS side has not passed it (#334).
+  "True when a run is at the INITIATION step and THIS side owes the next pass (#334).
 
    Initiation is a both-must-pass window (game.core.runs `continue :initiation`:
-   the first pass is recorded in [:run :no-action], the second advances), and
-   either side may pass first. [:run :no-action] names the FIRST passer, so a
-   side owes its pass exactly when that key does not name it. Both directions
-   were reproduced asleep: the Runner after a fast human Corp (game 799519f5),
-   and the Corp after the Runner passed first (advisor pass, engine-driven).
+   the first pass is recorded in [:run :no-action], the second advances). Ownership
+   is read exactly as run-window-owner reads the later windows:
+     nobody has passed, or only the Corp → the Runner owes its pass
+     the Runner has passed               → the Corp owes the closing pass
+   Both directions were reproduced asleep: the Runner after a fast human Corp
+   (game 799519f5), and the Corp after the Runner passed first (advisor pass,
+   engine-driven). The Corp is NOT woken on a fresh window: its run handlers wait
+   for the Runner there and send nothing, so that wake only spun (advisor pass 2).
 
    Deliberately NOT added to run-window-owner / run-pass-window?: that set is the
    one the run loop acts on and that owns-run-window?, i-already-passed-run-window?
@@ -2413,17 +2416,16 @@
 
    Known and left alone: if the opponent pressed WAIT (indicate-action), this
    wake fires while `continue` answers :opponent-indicated-action and sends
-   nothing, so a wait/continue loop turns over until the opponent acts. The
-   my-run-window? arm does the same at every later window. Sleeping instead
-   would need something to wake the seat when the opponent decides to do
-   nothing, and nothing would: a spin that ends beats a sleep that does not."
+   nothing. The my-run-window? arm does the same at every later window; see #335."
   [state side]
-  (let [passed-by (get-in state [:game-state :run :no-action])]
+  (let [passed-by (get-in state [:game-state :run :no-action])
+        runner-passed? (contains? #{:runner "runner"} passed-by)]
     (boolean (and side
                   (run-active? state)
                   (= "initiation" (run-phase state))
-                  (not (and (or (string? passed-by) (keyword? passed-by))
-                            (side= (name passed-by) (name side))))))))
+                  (if (side= (name side) "runner")
+                    (not runner-passed?)
+                    runner-passed?)))))
 
 (defn- my-run-window?
   "True when THIS side currently owns the un-passed pass at an active run window.
