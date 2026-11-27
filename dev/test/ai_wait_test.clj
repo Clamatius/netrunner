@@ -1303,44 +1303,60 @@
 ;; :no-action "corp"}, Runner on 0 clicks (the event was the last click).
 ;; ---------------------------------------------------------------------------
 
+;; The Runner's dummy `run` prompt and the absent :no-action key on a fresh window
+;; are as the engine emits them (advisor pass, engine-driven).
 (def ^:private initiation-corp-passed
   {:active-player "runner" :turn 6
-   :runner {:click 0}
+   :runner {:click 0 :prompt-state {:msg "You are running on HQ" :prompt-type "run"}}
    :run {:phase "initiation" :position 1 :server ["hq"] :no-action "corp"}
    :corp {:click 0 :servers {:hq {:ices [{:cid "ice-1" :rezzed false}]}}}})
 
-(deftest test-wait-runner-owes-initiation-pass-after-corp-passed
+(def ^:private initiation-fresh
+  (update initiation-corp-passed :run dissoc :no-action))
+
+(def ^:private initiation-runner-passed
+  (assoc-in initiation-corp-passed [:run :no-action] "runner"))
+
+(defn- wait-now [side game-state]
+  (with-redefs [state/get-cursor (fn [] 10)]
+    (with-mock-state (mock-game side game-state)
+      (core/wait-for-relevant-diff {:timeout 0 :verbose false}))))
+
+(deftest test-wait-runner-owes-initiation-pass
   (testing "#334: Corp passed the initiation window first -> the Runner owes the pass and must wake"
-    (with-redefs [state/get-cursor (fn [] 10)]
-      (with-mock-state (mock-game "runner" initiation-corp-passed)
-        (let [result (core/wait-for-relevant-diff {:timeout 0 :verbose false})]
-          (is (= :relevant-change (:status result))
-              (str "the run is stopped on the Runner — must wake, not time out, got: " result))
-          (is (= :my-run-window (:reason result))
-              (str "expected :my-run-window, got: " result))))))
-  (testing "#334: same on the --since path when the cursor has NOT advanced (the live race)"
+    (let [result (wait-now "runner" initiation-corp-passed)]
+      (is (= :relevant-change (:status result))
+          (str "the run is stopped on the Runner — must wake, not time out, got: " result))
+      (is (= :my-run-window (:reason result)) (str "got: " result))))
+  (testing "#334: the live race — `wait --since` with a cursor that has NOT advanced"
     (with-redefs [state/get-cursor (fn [] 146)]
       (with-mock-state (mock-game "runner" initiation-corp-passed)
         (let [result (core/wait-for-relevant-diff {:since 146 :timeout 0 :verbose false})]
-          (is (= :my-run-window (:reason result))
-              (str "expected :my-run-window, got: " result))))))
-  (testing "#334: nobody has passed yet -> the Runner still owes its pass"
-    (with-redefs [state/get-cursor (fn [] 10)]
-      (with-mock-state (mock-game "runner" (assoc-in initiation-corp-passed [:run :no-action] false))
-        (let [result (core/wait-for-relevant-diff {:timeout 0 :verbose false})]
-          (is (= :my-run-window (:reason result))
-              (str "expected :my-run-window, got: " result)))))))
+          (is (= :my-run-window (:reason result)) (str "got: " result))))))
+  (testing "#334: `wait --since` with an OLDER cursor still wakes (as :run-started, the fast path's label)"
+    (with-redefs [state/get-cursor (fn [] 146)]
+      (with-mock-state (mock-game "runner" initiation-corp-passed)
+        (let [result (core/wait-for-relevant-diff {:since 140 :timeout 0 :verbose false})]
+          (is (= :already-advanced (:status result)) (str "got: " result))))))
+  (testing "#334: nobody has passed yet -> the Runner owes its pass"
+    (is (= :my-run-window (:reason (wait-now "runner" initiation-fresh)))))
+  (testing "#334: the Runner already passed -> waiting on the Corp; no wake"
+    (let [result (wait-now "runner" initiation-runner-passed)]
+      (is (= :timeout (:status result)) (str "got: " result)))))
 
-(deftest test-wait-initiation-non-interference
-  (testing "#334: the Runner already passed initiation -> waiting on the Corp; no :my-run-window"
-    (with-redefs [state/get-cursor (fn [] 10)]
-      (with-mock-state (mock-game "runner" (assoc-in initiation-corp-passed [:run :no-action] "runner"))
-        (let [result (core/wait-for-relevant-diff {:timeout 0 :verbose false})]
-          (is (not= :my-run-window (:reason result))
-              (str "Runner has passed; it does not own this window, got: " result))))))
-  (testing "#334: the Corp's own wake at initiation is unchanged by this fix (still no :my-run-window)"
-    (with-redefs [state/get-cursor (fn [] 10)]
-      (with-mock-state (mock-game "corp" initiation-corp-passed)
-        (let [result (core/wait-for-relevant-diff {:timeout 0 :verbose false})]
-          (is (not= :my-run-window (:reason result))
-              (str "Corp has passed; got: " result)))))))
+(deftest test-wait-corp-owes-initiation-pass
+  (testing "#334 (advisor pass): the Runner passed initiation first -> the Corp owes the pass and must wake"
+    (let [result (wait-now "corp" initiation-runner-passed)]
+      (is (= :my-run-window (:reason result)) (str "got: " result))))
+  (testing "#334: nobody has passed yet -> the Corp may pass first; it wakes"
+    (is (= :my-run-window (:reason (wait-now "corp" initiation-fresh)))))
+  (testing "#334: the Corp already passed -> waiting on the Runner; no wake"
+    (let [result (wait-now "corp" initiation-corp-passed)]
+      (is (= :timeout (:status result)) (str "got: " result)))))
+
+(deftest test-wait-initiation-wake-yields-to-a-waiting-prompt
+  (testing "#334: the engine is blocked on the OTHER side's choice at run start -> no wake (no spin)"
+    (let [gs (assoc-in initiation-corp-passed [:runner :prompt-state]
+                       {:msg "Waiting for Corp to make a decision" :prompt-type "waiting"})
+          result (wait-now "runner" gs)]
+      (is (= :timeout (:status result)) (str "got: " result)))))
