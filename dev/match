@@ -597,7 +597,9 @@ else
                 # a gameid is a live game, and no answer is not known to be none
                 # (a left client's gameid prints as the EMPTY string, the same
                 # as no answer, so the gameid marker cannot tell them apart).
-                if [[ "$(marker "$s" SEAT "$SEAT_EXPR")" == none ]]; then
+                # A client that holds a gameid is not asked: the answer is already
+                # "live", and the lookup's reply can rewrite a seated client's state.
+                if [[ -z "$(marker "$s" GAMEID "$GAMEID_EXPR")" && "$(marker "$s" SEAT "$SEAT_EXPR")" == none ]]; then
                     log "the $s client has left that game (the server seats it in no lobby; the status above is its cached last board): not live"
                 else
                     (( FORCE )) || launch_failed "a game is live on the $s REPL ($st); finish it, or pass --force to flush its replay and replace it"

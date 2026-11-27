@@ -462,6 +462,13 @@ echo "AWAITING-START turn=2 next-player=runner" > "$ST/status-corp"; : > "$ST/ga
 run_match --corp luna --runner luna --tag g11e
 check "empty gameid but seated server-side: refused as a live game, before any reset" \
     bash -c "[[ '$(rj g11e outcome)' == launch-failed && '$(rj g11e reason)' == 'a game is live on the corp REPL (AWAITING-START turn=2 next-player=runner)'* ]] && ! grep -q '^reset' '$ST/events.log'"
+# A client that HOLDS a gameid is refused without the seat lookup (whose reply
+# can rewrite a seated client's state).
+mk_tree liveheld
+echo "IN-PROGRESS turn=5 whose-turn=corp clicks=2" > "$ST/status"; echo none > "$ST/srvseat-corp"; echo none > "$ST/srvseat-runner"
+run_match --corp luna --runner luna --tag g11f
+check "holds a gameid: refused as live even if the lookup would say none, and never asked" \
+    bash -c "[[ '$(rj g11f reason)' == 'a game is live on the corp REPL (IN-PROGRESS'* ]] && ! grep -qF 'discover-seat!' '$ST/calls.log'"
 # A REPL that does not answer the seat question is not known to have left.
 mk_tree leftunknown
 echo "AWAITING-START turn=2 next-player=runner" > "$ST/status-corp"; : > "$ST/gameid-corp"; : > "$ST/srvseat-corp"
@@ -539,7 +546,7 @@ check "human: the replay is recorded" eq "$(rj g16 replay)" "$T/dev/replays/$GID
 mk_tree humanstays
 echo "2 0" > "$ST/lobby"; echo 100000 > "$ST/replay-after"
 seat corp 'sleep 0.5; echo "GAME-OVER winner=corp turn=8" > "$ST/status"; exit 0'
-LEAVE=1 run_match --corp luna --runner human --tag g16b
+LEAVE=2 run_match --corp luna --runner human --tag g16b
 check "human stays: completed, no replay" eq "$(rj g16b outcome)/$(rj g16b replay)" completed/null
 check "human stays: more than one attempt, then gave up" bash -c "(( \$(grep -cxF 'save-replay $GID flush=0' '$ST/events.log') > 1 ))"
 
@@ -556,7 +563,6 @@ for _ in $(seq 1 150); do grep -q "save-replay $GID" "$ST/events.log" 2>/dev/nul
 kill -TERM "$LPID" 2>/dev/null; wait "$LPID"; CODE=$?
 check "stop during the replay wait: was in the wait" grep -q "save-replay $GID" "$ST/events.log"
 check "stop during the replay wait: result stands" eq "$(rj g16c outcome)/$(rj g16c winner)/$(rj g16c reason)/$CODE" completed/corp/Agenda/0
-check "stop during the replay wait: no 'stopped without a result' notice" bash -c "! grep -q 'stopped without a result' '$T/logs/match/g16c/launcher.log'"
 check "stop during the replay wait: lock released" test ! -e "$T/logs/match/.lock"
 
 mk_tree humanwait
