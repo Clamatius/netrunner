@@ -69,6 +69,17 @@ loopback URL (that is how the proofs fired into a local stub).
   `dev/save-replay.sh <gameid>` after: while you are still seated it reports
   "No replay persisted". Verified live 2026-11-26.
 
+- Game over: the launcher logs `click Leave Game in the browser now` and waits
+  up to 10 min (`MATCH_HUMAN_LEAVE_SECS`) for you, because the server writes
+  the replay only when the last player leaves. Leave later than that and
+  result.json says `"replay": null`; `dev/save-replay.sh <gameid>` still
+  exports it afterwards. UNVERIFIED live (stubbed tests only).
+- Once the model's client has left a game (the launcher's replay step, or
+  `dev/save-replay.sh`), the next `dev/match` needs no `--force`. A game you
+  stopped with Ctrl-C and did not save is still live and is still refused.
+- Ctrl-C while the launcher waits for the replay keeps the result (`completed`,
+  `"replay": null`).
+
 ## Where things land
 
 - `logs/match/<tag>/`: launcher.log, result.json (your side is recorded as

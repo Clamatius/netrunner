@@ -25,6 +25,7 @@ CODEX_AUTH="${CODEX_HOME:-$HOME/.codex}/auth.json"
 POLL_SECS="${MATCH_POLL_SECS:-30}"
 KEEP_SECS="${MATCH_KEEP_SECS:-1200}"
 HUMAN_JOIN_SECS="${MATCH_HUMAN_JOIN_SECS:-1800}"
+HUMAN_LEAVE_SECS="${MATCH_HUMAN_LEAVE_SECS:-600}"
 REPORT_GRACE_SECS="${MATCH_REPORT_GRACE_SECS:-900}"
 SEAT_TIMEOUT="${MATCH_SEAT_TIMEOUT:-14400}"
 QUOTA_LIMIT=80
@@ -124,7 +125,7 @@ Umpire (optional): seats ping dev/.umpire when they suspect a wedge; watch with
   dev/umpire-watch.sh and answer with dev/umpire-reply (see dev/MARQUEE_RUNBOOK.md).
 
 Tuning/test knobs (env, seconds): MATCH_POLL_SECS (30), MATCH_KEEP_SECS (1200),
-MATCH_HUMAN_JOIN_SECS (1800), MATCH_REPORT_GRACE_SECS (900), MATCH_SEAT_TIMEOUT
+MATCH_HUMAN_JOIN_SECS (1800), MATCH_HUMAN_LEAVE_SECS (600), MATCH_REPORT_GRACE_SECS (900), MATCH_SEAT_TIMEOUT
 (14400, askmodel --timeout), MATCH_STALL_SECS / MATCH_MAX_SECS (override the minute/
 hour flags), ASKMODEL, CLAUDE_TOKEN_FILE, CODEX_HOME.
 Notifications: MATCH_NTFY_URL (whole URL); logs/NO-WAKE silences them;
@@ -433,7 +434,7 @@ spawn() {
 
 # ── result.json ───────────────────────────────────────────────────────────────
 GAMEID=""; WINNER=""; REASON=""; SCORE_C=""; SCORE_R=""; TURNS=""; OUTCOME=""; REPLAY=""
-REPORT_corp=""; REPORT_runner=""; RESULT_WRITTEN=0; PHASE=preflight; STARTED=$(now)
+REPORT_corp=""; REPORT_runner=""; RESULT_WRITTEN=0; RESULT_KNOWN=0; PHASE=preflight; STARTED=$(now)
 chunks_of() {  # side -> chunk count, or empty when no babysitter was armed
     [[ "$(gv "$1" babysat)" == 1 ]] || return 0
     local f="$RUN/babysit-$1-chunks.log"
@@ -526,6 +527,13 @@ on_exit() {
 on_signal() {
     trap - INT TERM HUP
     local why="launcher received SIG$1 in phase $PHASE; the seats it started were stopped"
+    # The game is over and its result read: stopping the launcher while it waits
+    # for reports or the replay (#336: up to 10 min for a human to leave) does
+    # not turn a finished game into an interrupted one.
+    if (( RESULT_KNOWN )); then
+        log "$why; the game had already finished, so the result stands (replay or reports may be missing; dev/save-replay.sh $GAMEID)"
+        finish completed "" 0
+    fi
     if [[ "$PHASE" == preflight || "$PHASE" == reset || "$PHASE" == launch ]]; then
         finish launch-failed "$why" 130
     fi
@@ -571,6 +579,8 @@ for p in 1042 7888 7889 7890; do
 done
 
 PREV_GAMEID=""
+GAMEID_EXPR='(println "GAMEID" (str (:gameid @ai-state/client-state)))'
+SEAT_EXPR='(do (require (quote ai-connection)) (println "SEAT" (or (some-> ((var-get (var ai-connection/discover-seat!))) str) "none")))'
 if (( DRY )); then
     pollsc corp game-over-status; pollsc runner game-over-status
 else
@@ -579,11 +589,30 @@ else
         log "current game on the $s REPL: ${st:-<no answer>}"
         case "$st" in
             IN-PROGRESS*|AWAITING-START*)
-                (( FORCE )) || launch_failed "a game is live on the $s REPL ($st); finish it, or pass --force to flush its replay and replace it" ;;
+                # #336: leave-game clears the client's :gameid but keeps the last
+                # board for inspection, so a client that LEFT its game still
+                # answers with that game's status. Ask where the SERVER seats it
+                # (discover-seat!: the local gameid if it holds one, else the
+                # server's lobby list). Only the explicit "none" counts as left:
+                # a gameid is a live game, and no answer is not known to be none
+                # (a left client's gameid prints as the EMPTY string, the same
+                # as no answer, so the gameid marker cannot tell them apart).
+                # A client that holds a gameid is not asked: the answer is already
+                # "live", and the lookup's reply can rewrite a seated client's state.
+                if [[ -z "$(marker "$s" GAMEID "$GAMEID_EXPR")" && "$(marker "$s" SEAT "$SEAT_EXPR")" == none ]]; then
+                    log "the $s client has left that game (the server seats it in no lobby; the status above is its cached last board): not live"
+                else
+                    (( FORCE )) || launch_failed "a game is live on the $s REPL ($st); finish it, or pass --force to flush its replay and replace it"
+                fi ;;
         esac
     done
-    PREV_GAMEID=$(marker corp GAMEID '(println "GAMEID" (str (:gameid @ai-state/client-state)))')
-    [[ "$PREV_GAMEID" == nil ]] && PREV_GAMEID=""
+    # The previous game is on whichever client still holds it: after a game with
+    # a human Corp that is the Runner client only.
+    for s in corp runner; do
+        PREV_GAMEID=$(marker "$s" GAMEID "$GAMEID_EXPR")
+        [[ "$PREV_GAMEID" == nil ]] && PREV_GAMEID=""
+        [[ -n "$PREV_GAMEID" ]] && break
+    done
 fi
 
 codex_quota() {  # prints the 7-day used_percent, or nothing if unreadable
@@ -630,7 +659,7 @@ elif (( DRY )); then
 fi
 
 GATEWAY=Intermediate; [[ -n "$CORP_DECK" ]] && GATEWAY=Constructed
-read_gameid() { marker "$1" GAMEID '(println "GAMEID" (str (:gameid @ai-state/client-state)))'; }
+read_gameid() { marker "$1" GAMEID "$GAMEID_EXPR"; }
 
 if [[ -z "$HUMAN_SIDE" ]]; then
     if [[ -n "$PRECON" ]]; then
@@ -910,6 +939,7 @@ for k, v in (("WINNER", "winner"), ("REASON", "reason"), ("TURNS", "turn"), ("SC
     print("%s=%s" % (k, shlex.quote("" if d.get(v) is None else str(d[v]))))')"
 WINNER=$(printf '%s' "$WINNER" | tr 'A-Z' 'a-z')
 log "result: winner=${WINNER:-?} reason=${REASON:-?} score corp ${SCORE_C:-?} / runner ${SCORE_R:-?} turn ${TURNS:-?}"
+RESULT_KNOWN=1
 case "$WINNER" in corp|runner) won="$(Cap "$WINNER") wins" ;; *) won="No winner" ;; esac
 notify_end "Netrunner: game over. $won${REASON:+ ($REASON)}, ${SCORE_C:-?}-${SCORE_R:-?}, turn ${TURNS:-?}. [dev/match $TAG]"
 
@@ -922,7 +952,23 @@ while (( $(now) < deadline )); do
 done
 stop_owned
 
-out=$("$SCRIPT_DIR/save-replay.sh" "$GAMEID" 2>&1); echo "$out"
+if [[ -n "$HUMAN_SIDE" ]]; then
+    # #336: the server writes the replay when the LAST player leaves the lobby,
+    # and the human is still seated at game over.
+    log "click Leave Game in the browser now (the replay is written when the last player leaves; waiting up to ${HUMAN_LEAVE_SECS}s)"
+    # One short attempt per poll (the first one takes the model's seat out of
+    # the lobby), so a signal is handled between attempts.
+    deadline=$(( $(now) + HUMAN_LEAVE_SECS ))
+    while :; do
+        out=$(SAVE_REPLAY_FLUSH_SECS=0 "$SCRIPT_DIR/save-replay.sh" "$GAMEID" 2>&1)
+        [[ -f "$SCRIPT_DIR/replays/$GAMEID.json" ]] && break
+        (( $(now) < deadline )) || break
+        snooze "$POLL_SECS"
+    done
+    echo "$out"
+else
+    out=$("$SCRIPT_DIR/save-replay.sh" "$GAMEID" 2>&1); echo "$out"
+fi
 [[ -f "$SCRIPT_DIR/replays/$GAMEID.json" ]] && REPLAY="$SCRIPT_DIR/replays/$GAMEID.json" \
     || log "no replay file at $SCRIPT_DIR/replays/$GAMEID.json — check mongo before believing it is lost (dev/save-replay.sh $GAMEID)"
 
