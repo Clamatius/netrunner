@@ -32,7 +32,7 @@ DECK_PATH="$(cd "$(dirname "$DECK_FILE")" && pwd)/$(basename "$DECK_FILE")"
 
 # The server REPL reads the file itself: no EDN has to survive shell quoting.
 out=$(TIMEOUT=20 "$SCRIPT_DIR/ai-eval.sh" server "$GAME_SERVER_PORT" "(do
-  (require (quote monger.collection) (quote clojure.edn) (quote web.lobby) (quote jinteki.validator))
+  (require (quote monger.collection) (quote clojure.edn) (quote web.lobby) (quote jinteki.validator) (quote jinteki.cards))
   (let [db (:db (:mongodb/connection integrant.repl.state/system))
         deck (assoc (clojure.edn/read-string (slurp \"$DECK_PATH\")) :username \"$USERNAME\")
         processed (web.lobby/process-deck deck)
@@ -43,8 +43,16 @@ out=$(TIMEOUT=20 "$SCRIPT_DIR/ai-eval.sh" server "$GAME_SERVER_PORT" "(do
                         (map :card (:cards deck)))
         fmt (keyword (or (not-empty \"$LOBBY_FORMAT\") (:format deck)))
         legal? (and (empty? dropped) (true? (get-in status [fmt :legal])))
+        ;; Store what the web UI's own save stores (web.decks/decks-create-handler):
+        ;; the computed :status and the FULL identity card. Without them the deck
+        ;; builder and the lobby's deck picker show a legal list as invalid to a
+        ;; human (seen 2026-11-26, Advanced Yomi in a human account). The AI path
+        ;; is unaffected: select-deck re-resolves the identity by :title.
+        full-identity (get @jinteki.cards/all-cards (get-in deck [:identity :title]))
         _ (when legal? (monger.collection/update db \"decks\" {:username \"$USERNAME\" :name (:name deck)}
-                                    (assoc deck :date (java.util.Date.)) {:upsert true}))
+                                    (assoc deck :date (java.util.Date.) :status status
+                                           :identity (or full-identity (:identity deck)))
+                                    {:upsert true}))
         saved (monger.collection/find-one-as-map db \"decks\" {:username \"$USERNAME\" :name (:name deck)})]
     (println \"LEGALITY\" fmt (pr-str (get status fmt)))
     (when (seq dropped) (println \"UNKNOWN-TITLES\" (pr-str (vec dropped))))
