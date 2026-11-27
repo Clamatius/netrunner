@@ -1291,3 +1291,56 @@
       (with-mock-state (assoc (mock-game "runner" (decision-free-passed)) :gameid "game-B")
         (is (= :timeout (:status (core/wait-for-relevant-diff {:timeout 0 :verbose false})))
             "a different game's window gets its own grace")))))
+
+;; ---------------------------------------------------------------------------
+;; #334: the INITIATION step is a both-must-pass window too (game.core.runs
+;; `continue :initiation` records the first passer in [:run :no-action] and only
+;; the second pass advances). A human Corp in the web UI passed it before the
+;; Runner seat's `wait` began (game 799519f5, Jailbreak on HQ, T6): nothing
+;; arrived after that, and the Runner slept on a window it owned for seven
+;; minutes while `status` said "Your move — Corp has passed".
+;; State copied from the live game: {:phase "initiation" :position 1
+;; :no-action "corp"}, Runner on 0 clicks (the event was the last click).
+;; ---------------------------------------------------------------------------
+
+(def ^:private initiation-corp-passed
+  {:active-player "runner" :turn 6
+   :runner {:click 0}
+   :run {:phase "initiation" :position 1 :server ["hq"] :no-action "corp"}
+   :corp {:click 0 :servers {:hq {:ices [{:cid "ice-1" :rezzed false}]}}}})
+
+(deftest test-wait-runner-owes-initiation-pass-after-corp-passed
+  (testing "#334: Corp passed the initiation window first -> the Runner owes the pass and must wake"
+    (with-redefs [state/get-cursor (fn [] 10)]
+      (with-mock-state (mock-game "runner" initiation-corp-passed)
+        (let [result (core/wait-for-relevant-diff {:timeout 0 :verbose false})]
+          (is (= :relevant-change (:status result))
+              (str "the run is stopped on the Runner — must wake, not time out, got: " result))
+          (is (= :my-run-window (:reason result))
+              (str "expected :my-run-window, got: " result))))))
+  (testing "#334: same on the --since path when the cursor has NOT advanced (the live race)"
+    (with-redefs [state/get-cursor (fn [] 146)]
+      (with-mock-state (mock-game "runner" initiation-corp-passed)
+        (let [result (core/wait-for-relevant-diff {:since 146 :timeout 0 :verbose false})]
+          (is (= :my-run-window (:reason result))
+              (str "expected :my-run-window, got: " result))))))
+  (testing "#334: nobody has passed yet -> the Runner still owes its pass"
+    (with-redefs [state/get-cursor (fn [] 10)]
+      (with-mock-state (mock-game "runner" (assoc-in initiation-corp-passed [:run :no-action] false))
+        (let [result (core/wait-for-relevant-diff {:timeout 0 :verbose false})]
+          (is (= :my-run-window (:reason result))
+              (str "expected :my-run-window, got: " result)))))))
+
+(deftest test-wait-initiation-non-interference
+  (testing "#334: the Runner already passed initiation -> waiting on the Corp; no :my-run-window"
+    (with-redefs [state/get-cursor (fn [] 10)]
+      (with-mock-state (mock-game "runner" (assoc-in initiation-corp-passed [:run :no-action] "runner"))
+        (let [result (core/wait-for-relevant-diff {:timeout 0 :verbose false})]
+          (is (not= :my-run-window (:reason result))
+              (str "Runner has passed; it does not own this window, got: " result))))))
+  (testing "#334: the Corp's own wake at initiation is unchanged by this fix (still no :my-run-window)"
+    (with-redefs [state/get-cursor (fn [] 10)]
+      (with-mock-state (mock-game "corp" initiation-corp-passed)
+        (let [result (core/wait-for-relevant-diff {:timeout 0 :verbose false})]
+          (is (not= :my-run-window (:reason result))
+              (str "Corp has passed; got: " result)))))))
