@@ -1113,7 +1113,10 @@
       (if (zero? i)
         (do
           (swap! state/client-state update-in [:game-state :log]
-                 (fnil conj []) {:text chat-line})
+                 ;; #334: chat as game.core.say/say writes it — an author MAP and a
+                 ;; bare body. The old {:text "AI_Runner: ping"} was a shape the
+                 ;; engine never produces.
+                 (fnil conj []) {:user {:username "ai-runner"} :text chat-line})
           {:status :waiting-for-opponent :wake-reason :waiting-for-opponent})
         {:status :run-complete :wake-reason :run-complete}))))
 
@@ -1121,7 +1124,7 @@
   (testing "--persistent returns :ping when an opponent ping arrives during an empty priority-window wait (#50)"
     (let [calls (atom 0)]
       (with-mock-state (run-active-corp-state)
-        (with-redefs [runs/continue-run! (continue-then-log "AI_Runner: ping" calls)
+        (with-redefs [runs/continue-run! (continue-then-log "ping" calls)
                       basic/check-auto-end-turn! (fn [] nil)
                       runner-handlers/reset-state! (fn [] nil)
                       core/quick-delay 0]

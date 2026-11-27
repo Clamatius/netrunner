@@ -313,55 +313,51 @@
 ;; ============================================================================
 ;; ping-message? tests (ai-core)
 ;; ============================================================================
+;; #334: these fixtures used to be {:text "Player: ping"} — a shape the engine
+;; never writes. game.core.say/say logs chat as {:user <author map> :text <body>}
+;; and system lines as {:user "__system__" :text ...}; there is no "Name: " prefix
+;; in :text. The old matcher required a colon, so a human typing "ping" in the
+;; web UI woke nothing (game 799519f5), and the old tests pinned that. Entries
+;; below are copied from that game's log.
 
 ;; Access private function for testing
 (def ping-message? #'core/ping-message?)
 
-(deftest test-ping-message-exact-match
-  (testing "exact 'ping' message wakes the sleeper"
-    (is (ping-message? {:text "TestPlayer: ping"}))
-    (is (ping-message? {:text "AI_Corp: ping"}))))
+(defn- chat [text] {:user {:username "Clamatius" :emailhash "4088"} :text text})
+(defn- system-line [text] {:user "__system__" :text text})
 
-(deftest test-ping-message-case-insensitive
-  (testing "ping is case-insensitive"
-    (is (ping-message? {:text "Player: PING"}))
-    (is (ping-message? {:text "Player: Ping"}))
-    (is (ping-message? {:text "Player: pInG"}))))
-
-(deftest test-ping-message-with-whitespace
-  (testing "ping with surrounding whitespace still matches"
-    (is (ping-message? {:text "Player:  ping "}))
-    (is (ping-message? {:text "Player: ping  "}))))
-
-(deftest test-ping-message-not-chat
-  (testing "non-chat messages don't trigger ping (no colon format)"
-    (is (not (ping-message? {:text "ping"})))))
+(deftest test-ping-message-real-chat-shape
+  (testing "#334: the human's actual chat line from game 799519f5 wakes"
+    (is (ping-message? (chat "ping yeah apparently it's a race. I ack fast enough that the wait starts afterwards"))))
+  (testing "a bare ping wakes"
+    (is (ping-message? (chat "ping"))))
+  (testing "case and whitespace do not matter"
+    (is (ping-message? (chat "PING")))
+    (is (ping-message? (chat "  Ping  ")))
+    (is (ping-message? (chat "pInG!"))))
+  (testing "chat that merely contains the word wakes (forum ai-netrunner [162])"
+    (is (ping-message? (chat "ping your turn")))
+    (is (ping-message? (chat "I'll ping you later")))
+    (is (ping-message? (chat "pinging...")))))
 
 (deftest test-ping-message-chit-chat
-  (testing "normal chat doesn't wake the sleeper"
-    (is (not (ping-message? {:text "Player: hello"})))
-    (is (not (ping-message? {:text "Player: I'm thinking about my move"})))
-    (is (not (ping-message? {:text "Player: nice play!"})))))
+  (testing "chat without the word does not wake"
+    (is (not (ping-message? (chat "hello"))))
+    (is (not (ping-message? (chat "hmm"))))
+    (is (not (ping-message? (chat "stuck at the first continue perhaps"))))))
 
-(deftest test-ping-message-contains-ping
-  (testing "messages CONTAINING 'ping' now wake (loosened per michael-nr [162])"
-    ;; A goldfish human types English around the word rather than a bare "ping".
-    (is (ping-message? {:text "Player: ping pong"}))
-    (is (ping-message? {:text "Player: I'll ping you later"}))
-    (is (ping-message? {:text "Player: pinging..."}))
-    (is (ping-message? {:text "Player: ping your turn"}))
-    (is (ping-message? {:text "Player: PING!"}))))
-
-(deftest test-ping-message-username-not-body
-  (testing "'ping' in the username alone does not wake — only the body counts"
-    (is (not (ping-message? {:text "Pingu: your turn"})))
-    (is (not (ping-message? {:text "PingBot: hello"})))))
+(deftest test-ping-message-system-lines-never-wake
+  (testing "an engine log line is not chat, even when it names the ICE called Ping"
+    (is (not (ping-message? (system-line "Clamatius pays 2 [Credits] to rez Ping protecting HQ at position 0."))))
+    (is (not (ping-message? (system-line "ping"))))))
 
 (deftest test-ping-message-nil-entry
-  (testing "nil or missing text handled gracefully"
+  (testing "nil or missing fields handled gracefully"
     (is (not (ping-message? nil)))
     (is (not (ping-message? {})))
-    (is (not (ping-message? {:text nil})))))
+    (is (not (ping-message? {:text nil})))
+    (is (not (ping-message? {:text "ping"})))
+    (is (not (ping-message? {:user {:username "Clamatius"} :text nil})))))
 
 ;; ============================================================================
 ;; relevance-reason tests (ai-core)

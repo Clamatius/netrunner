@@ -2172,22 +2172,26 @@
            (and (= 0 turn-number) (= my-side :corp)))))))
 
 (defn- ping-message?
-  "Check if a log entry is a 'ping' wake signal.
-   Returns true if the chat message body CONTAINS 'ping' (case-insensitive).
-   Loosened from exact-match per michael-nr (forum ai-netrunner [162]): a human
-   won't reliably send a bare 'ping' (he typed English and slept the seat in the
-   HITL game-5 wedge), so any chat mentioning 'ping' — 'ping', 'ping your turn',
-   'PING!' — now wakes. Still narrow enough that ordinary AI-vs-AI banter with no
-   'ping' token is ignored, and a false wake is cheap (loop re-checks, finds no
-   decision, sleeps again) while a MISSED wake is a silent wedge — so we bias
-   toward waking. Used by AIs to wake each other without game state changes."
+  "Check if a log entry is a 'ping' wake signal: a PLAYER's chat line whose text
+   contains 'ping' (case-insensitive).
+
+   Shape (#334): game.core.say/say logs chat as {:user <author map> :text <body>}
+   and the engine's own lines as {:user \"__system__\" :text ...}. There is no
+   \"Name: \" prefix in :text. This used to require one (it matched the body
+   after the first colon), a shape the engine never writes, so a human typing
+   'ping' in the web UI woke nothing (game 799519f5) while the tests, written to
+   the same invented shape, passed. Chat is told from engine lines by :user being
+   a map; that also keeps a log line naming the ICE called Ping from waking.
+
+   Contains, not equals, per michael-nr (forum ai-netrunner [162]): a human types
+   English around the word. A false wake is cheap (the loop re-checks, finds no
+   decision, sleeps again); a MISSED wake is a silent wedge. The author is not
+   checked: a seat's own chat mentioning 'ping' wakes its own NEXT wait only if
+   it arrives during that wait, and costs one re-check."
   [entry]
-  (let [text (or (:text entry) "")]
-    ;; Match chat messages (format "Username: message") whose body mentions "ping".
-    ;; Capture only the body after the first colon so a 'ping' in the USERNAME
-    ;; (e.g. "Pingu: hello") does not spuriously wake.
-    (when-let [msg-part (second (re-find #":\s*(.+)" text))]
-      (clojure.string/includes? (clojure.string/lower-case msg-part) "ping"))))
+  (boolean (and (map? (:user entry))
+                (string? (:text entry))
+                (clojure.string/includes? (clojure.string/lower-case (:text entry)) "ping"))))
 
 (defn ping-since?
   "True if any log entry at index `start-count` or later is an opponent `ping`
@@ -2392,6 +2396,36 @@
              ;; "runner"/"Corp"/:corp from different callers (#127 ratchet:
              ;; no new hand-rolled derivation here).
              (and side (side= (name owner) (name side))))))
+
+(defn- owes-initiation-pass?
+  "True when a run is at the INITIATION step and THIS side owes the next pass (#334).
+
+   Initiation is a both-must-pass window (game.core.runs `continue :initiation`:
+   the first pass is recorded in [:run :no-action], the second advances). Ownership
+   is read exactly as run-window-owner reads the later windows:
+     nobody has passed, or only the Corp → the Runner owes its pass
+     the Runner has passed               → the Corp owes the closing pass
+   Both directions were reproduced asleep: the Runner after a fast human Corp
+   (game 799519f5), and the Corp after the Runner passed first (advisor pass,
+   engine-driven). The Corp is NOT woken on a fresh window: its run handlers wait
+   for the Runner there and send nothing, so that wake only spun (advisor pass 2).
+
+   Deliberately NOT added to run-window-owner / run-pass-window?: that set is the
+   one the run loop acts on and that owns-run-window?, i-already-passed-run-window?
+   and the #31 self-advance read. This is only the wake.
+
+   Known and left alone: if the opponent pressed WAIT (indicate-action), this
+   wake fires while `continue` answers :opponent-indicated-action and sends
+   nothing. The my-run-window? arm does the same at every later window; see #335."
+  [state side]
+  (let [passed-by (get-in state [:game-state :run :no-action])
+        runner-passed? (contains? #{:runner "runner"} passed-by)]
+    (boolean (and side
+                  (run-active? state)
+                  (= "initiation" (run-phase state))
+                  (if (side= (name side) "runner")
+                    (not runner-passed?)
+                    runner-passed?)))))
 
 (defn- my-run-window?
   "True when THIS side currently owns the un-passed pass at an active run window.
@@ -2778,6 +2812,15 @@
        ;; only until we pass it, and it never fires for the side merely waiting on
        ;; the opponent to pass.
        (my-run-window? state side)
+       :my-run-window
+
+       ;; #334: the INITIATION step is a both-must-pass window as well, but
+       ;; run-window-owner names no owner there and nothing above reports it once
+       ;; the run is no longer news. A seat that reached `wait` after the other
+       ;; side had already passed slept on its own pass (game 799519f5: Runner,
+       ;; Jailbreak, a human Corp passing first). Only the wake: see
+       ;; owes-initiation-pass?.
+       (owes-initiation-pass? state side)
        :my-run-window
 
        ;; #102 item 7 (from #244): we PASSED a live run window and the opponent
