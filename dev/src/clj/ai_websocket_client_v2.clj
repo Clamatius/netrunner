@@ -780,7 +780,8 @@
         (do
           (when (and (= "select" (:prompt-type prompt)) (nil? hand-size-max))
             (println "⚠️  A discard prompt is up but this board reports no max hand size — declining rather than guessing which cards to bin.")
-            (println "💡 'status' to check the board landed; 'resync' if it did not; 'discard' with explicit indices to choose yourself."))
+            (println (format "💡 'status' to check the board landed; '%s' if it did not; 'discard' with explicit indices to choose yourself."
+                             (core/resync-command @state/client-state))))
           nil)
         ;; Genuinely nothing to do: a real board that is at or under hand size.
         0))))

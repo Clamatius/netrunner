@@ -42,6 +42,7 @@ test:
 	  ai-ability-zones-test \
 	  ai-actions-sad-path-test \
 	  ai-actions-test \
+	  ai-advice-dispatchable-test \
 	  ai-basic-actions-test \
 	  ai-connection-test \
 	  ai-decklist-test \

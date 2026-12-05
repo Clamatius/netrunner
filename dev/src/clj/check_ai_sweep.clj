@@ -61,11 +61,19 @@
             [clojure.tools.reader :as tr]
             [clojure.tools.reader.reader-types :as rt]))
 
-(defn parse-source
+(defn read-forms
   "Read every form in `src` (a string of Clojure source) without evaluating any.
-   Returns the number of forms read; throws on a reader error.
+   Returns a vector of the forms read, in order; throws on a reader error.
 
-   `label` is used only in the exception message."
+   `label` is used only in the exception message.
+
+   `parse-source` is this function's count. They share ONE reader setup on
+   purpose: a guard that reads source to make a claim about it (#323's
+   dispatchable-advice enumeration) must see exactly the forms the `make check`
+   gate sees, and two readers would drift. Returning the forms rather than a
+   tally is also what lets a caller ask about STRING LITERALS, which is where
+   seat-facing guidance text actually lives — comments and `;` noise are gone
+   for free, because the reader never yields them."
   [label src]
   ;; A fresh Object per call: nothing in any source file can be identical? to it,
   ;; which is the whole point — see defect 1 in the ns docstring.
@@ -111,7 +119,7 @@
               ;; a healthy tree, which is worse than this miss. Filed, not
               ;; guessed at.
               tr/*alias-map* (fn [alias] (symbol (str "check-ai-sweep.unresolved." alias)))]
-      (loop [n 0]
+      (loop [acc (transient [])]
         (let [form (try
                      (tr/read {:eof eof} rdr)
                      (catch Exception e
@@ -121,8 +129,16 @@
                        ;; ex-data for programmatic callers.
                        (throw (ex-info (.getMessage e) {:file label} e))))]
           (if (identical? eof form)
-            n
-            (recur (inc n))))))))
+            (persistent! acc)
+            (recur (conj! acc form))))))))
+
+(defn parse-source
+  "Read every form in `src` without evaluating any; return how many there were.
+
+   The sweep gate's own contract (#184), unchanged: it throws on a reader error
+   and the count is only ever used for reporting. It is `read-forms` counted."
+  [label src]
+  (count (read-forms label src)))
 
 (defn parse-file
   "parse-source for a java.io.File. Returns the form count."
