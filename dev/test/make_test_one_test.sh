@@ -197,18 +197,30 @@ refuses_for_our_reason "a T with no /test-name is refused" "usage:"
 [ -z "$ARGV" ] && ok "a bare-namespace T never reaches lein" \
   || nope "a bare-namespace T never reaches lein" "lein saw: $ARGV"
 
-# --- case 7b: whitespace is refused, not half-run (queue review 2026-12-06 F1)
+# --- case 7b: T must be ONE Clojure symbol (queue review 2026-12-06) ---------
 # lein reads the :only selector and keeps its first form, so before the gate
-# this ran the real test before the space and went GREEN for a selector nobody
-# named. The stub would report success, so a pass here can only be the gate.
-run_target "Ran 1 tests containing 1 assertions." 0 test-one 'T=ai-basic-actions-test/test-x accidental-suffix'
-refuses_for_our_reason "a T with a trailing word is refused" "with no whitespace"
-[ -z "$ARGV" ] && ok "a whitespace T never reaches lein" \
-  || nope "a whitespace T never reaches lein" "lein saw: $ARGV"
-run_target "Ran 1 tests containing 1 assertions." 0 test-one "T=ai-basic-actions-test/test-x$(printf '\t')tab"
-refuses_for_our_reason "a T with a tab is refused" "with no whitespace"
+# 'ns/a typo' (r1 F1) and 'ns/a,ns/b' (r2 F7/F8, measured through real lein)
+# ran ns/a and went GREEN for a selector nobody named. The stub reports success
+# here, so a refusal can only be the gate. One case per reader terminator, so
+# shrinking the refused set is seen.
+for bad in ' ' "$(printf '\t')" ',' ';' '(' ')' '[' ']' '{' '}' '"' '`' '~' '^' '@' '\'; do
+  run_target "Ran 1 tests containing 1 assertions." 0 test-one "T=ai-basic-actions-test/test-x${bad}typo"
+  refuses_for_our_reason "a T containing $(printf '%q' "$bad") is refused" "a single Clojure symbol"
+  [ -z "$ARGV" ] && ok "a T containing $(printf '%q' "$bad") never reaches lein" \
+    || nope "a T containing $(printf '%q' "$bad") never reaches lein" "lein saw: $ARGV"
+done
+# ...and the gate refuses nothing a symbol may contain.
+for good in "'" '#' '?' '!' '*' '+' '>' '&' '<' '=' '.' ':' '-' '_'; do
+  run_target "Ran 1 tests containing 1 assertions." 0 test-one "T=ai-x-test/a${good}b"
+  if [ "$RC" -eq 0 ] && [ "$ARGV" = "test|ai-x-test|:only|ai-x-test/a${good}b|" ]; then
+    ok "a symbol character $(printf '%q' "$good") is NOT refused"
+  else
+    nope "a symbol character $(printf '%q' "$good") is NOT refused" "rc=$RC argv=$ARGV
+$OUT"
+  fi
+done
 
-# --- case 8: a SHELL-metacharacter T cannot break out of the recipe ----------
+# --- case 8: a T that passes the gate reaches lein as one, unexpanded word -
 # Author finding, r1 I9. Against the first draft, which pasted $(T) into the
 # recipe text, the payload below RAN — out of the recipe's own "got: ..." error
 # message. The recipe now reads "$T" and the value survives as one shell word.
@@ -219,22 +231,31 @@ refuses_for_our_reason "a T with a tab is refused" "with no whitespace"
 # `ns/a-test`. That is make's semantics, there is no guard that precedes it, and
 # it is a stated limit in the Makefile rather than something this file pretends
 # to cover. The payload here deliberately contains no `$`.
-PAYLOAD_MARK="$TMP/pwned"
-run_target "Ran 0 tests containing 0 assertions." 0 'test-one' 'T=ai-x-test/a";touch '"$PAYLOAD_MARK"';echo "'
-if [ ! -e "$PAYLOAD_MARK" ]; then
-  ok "a quote-bearing T does not execute"
+# What is left to guard, now that the symbol gate (case 7b) runs first: a T
+# that passes it has no whitespace, so it cannot word-split, and no " ` \ ( {,
+# so it cannot close a double-quoted string or open a command substitution in
+# the recipe. (The earlier payload here carried a space and a quote; once the
+# gate existed it stopped there and nothing reached the sites past it, r2 F1/F5.)
+# The one hazard left is PATHNAME expansion: `?` and `*` are legal in symbols,
+# so an unquoted "$T" at the lein call globs against the recipe's cwd. Pin it by
+# running make from a scratch cwd holding two files the glob would match.
+GLOBCWD="$TMP/globcwd"
+mkdir -p "$GLOBCWD/ai-x-test" && touch "$GLOBCWD/ai-x-test/a1" "$GLOBCWD/ai-x-test/a2" \
+  || die "could not build the glob fixture"
+: > "$TMP/argv"
+OUT="$(cd "$GLOBCWD" && env -u T -u MAKEFLAGS -u MAKEOVERRIDES PATH="$TMP/bin:$PATH" \
+         NR316_ARGV="$TMP/argv" NR316_SUMMARY="Ran 1 tests containing 1 assertions." NR316_RC=0 \
+         make -f "$REPO_ROOT/Makefile" test-one 'T=ai-x-test/a?' 2>&1)"
+RC=$?
+ARGV="$(cat "$TMP/argv" 2>/dev/null || true)"
+if [ "$RC" -eq 0 ] && [ "$ARGV" = "test|ai-x-test|:only|ai-x-test/a?|" ]; then
+  ok "a glob-bearing T reaches lein as ONE argument, unexpanded"
 else
-  nope "a quote-bearing T does not execute" "$PAYLOAD_MARK was created — the value escaped the recipe"
+  nope "a glob-bearing T reaches lein as ONE argument, unexpanded" \
+       "rc=$RC; expected argv test|ai-x-test|:only|ai-x-test/a?| (a1 and a2 exist in the cwd)
+got: $ARGV
+$OUT"
 fi
-# This payload contains a space, so since the whitespace gate (queue review
-# 2026-12-06, F1) it is refused BEFORE lein runs. What case 8 was written for -
-# the value must not execute out of the recipe - is checked above and still
-# holds at the refusal site. The earlier one-argument check on lein's argv
-# guarded word-splitting of "$T" at the lein call; the gate makes that
-# impossible by construction (a T that reaches lein has no whitespace).
-refuses_for_our_reason "a quote-bearing T still fails closed" "with no whitespace"
-[ -z "$ARGV" ] && ok "a quote-bearing T never reaches lein" \
-  || nope "a quote-bearing T never reaches lein" "lein saw: $ARGV"
 
 run_target "Ran 1 tests containing 1 assertions." 0 test-one 'T=ai-x-test/can-score?-test'
 if [ "$RC" -eq 0 ] && [ "$ARGV" = "test|ai-x-test|:only|ai-x-test/can-score?-test|" ]; then

@@ -151,11 +151,15 @@ test:
 # because only one of the two routes needs the escaping. Either way T is
 # something you type: it is not a trust boundary.
 #
-# Whitespace is refused before lein runs: lein READS the :only selector and
-# keeps only its first form, so `T='ns/real-test typo'` ran ns/real-test and
-# went green for a selector nobody named (queue review 2026-12-06, F1). A
-# Clojure symbol cannot contain whitespace, so nothing legitimate is refused,
-# and with the refusal in place "$$T" can no longer word-split at the lein call.
+# A T that is not ONE Clojure symbol is refused before lein runs. lein READS
+# the :only selector and keeps only its first form, so `T='ns/a typo'` or
+# `T=ns/a,ns/b` ran ns/a and went green for a selector nobody named (queue
+# review 2026-12-06, r1 F1 and r2 F7/F8). The refused set is the reader's
+# token terminators: whitespace and , ; ( ) [ ] { } " ` ~ ^ @ \ . None can
+# appear in a symbol, so nothing legitimate is refused (' # ? ! * + > & are
+# legal symbol characters and pass). With these refused, a T that gets past
+# the gate cannot word-split at the lein call or close a double-quoted string
+# in this recipe; case 8 drives a payload that does get past it.
 #
 # Guarded by dev/test/make_test_one_test.sh.
 test-one:
@@ -165,9 +169,10 @@ test-one:
 	  exit 2; \
 	fi
 	@case "$$T" in \
-	  *[[:space:]]*) \
-	     echo "error: T must be ONE <namespace>/<test-name>, with no whitespace."; \
-	     echo "       lein keeps only the part before the first space, so a green would not be the test you named."; \
+	  *[[:space:]]*|*[,\;\(\)\{\}\"~^@]*|*\[*|*\]*|*\`*|*\\*) \
+	     echo "error: T must be ONE <namespace>/<test-name>, a single Clojure symbol:"; \
+	     echo "       no whitespace and none of  , ; ( ) [ ] { } \" \` ~ ^ @ \\"; \
+	     echo "       lein reads the selector and keeps only its first form, so a green would not be the test you named."; \
 	     exit 2 ;; \
 	  */*) ;; \
 	  *) echo "error: T must be <namespace>/<test-name>"; \

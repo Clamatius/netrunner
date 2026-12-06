@@ -104,14 +104,32 @@ else
     ok "no-flag-says-nothing-sent"
 fi
 
-# The retry it suggests has to run from where seats run commands: the repo root,
-# as `./dev/send_command <side> ...` (dev/seats/template-*.md). A bare
-# `./send_command` there exits 127 (queue review 2026-12-06, F13).
-if [[ "$OUT" != *"./dev/send_command corp concede --force"* ]]; then
-    fail "no-flag-retry-runs-from-repo-root" "the suggested retry is not './dev/send_command corp concede --force'. Output: $OUT"
-else
-    ok "no-flag-retry-runs-from-repo-root"
-fi
+# The retry it suggests has to run from where the caller ran this one. Seats
+# run `./dev/send_command <side> ...` from the repo root (dev/seats/
+# template-*.md); the script's own usage header runs `./send_command` from
+# dev/. A fixed spelling is wrong in one of them (queue review 2026-12-06: r1
+# F13 found ./send_command failing from the root, r2 F3 found ./dev/send_command
+# failing from dev/), so the hint echoes the path it was invoked by. Both sides,
+# because a hint that names the wrong SIDE concedes the other seat (r2 F9).
+REPO_ROOT="$(cd "$(dirname "$SEND_CMD")/.." && pwd)"
+run_from() {  # dir invocation side
+    : > "$STUB_CALLS"
+    OUT=$(cd "$1" && AI_EVAL="$STUB" NR_NO_AUTO_PROMPT=1 "$2" "$3" concede 2>&1) && CODE=0 || CODE=$?
+}
+for side in corp runner; do
+    run_from "$REPO_ROOT" ./dev/send_command "$side"
+    if [[ "$OUT" != *"./dev/send_command $side concede --force"* ]]; then
+        fail "retry-from-repo-root:$side" "expected './dev/send_command $side concede --force'. Output: $OUT"
+    else
+        ok "retry-from-repo-root:$side"
+    fi
+    run_from "$REPO_ROOT/dev" ./send_command "$side"
+    if [[ "$OUT" != *"./send_command $side concede --force"* || "$OUT" == *"./dev/send_command"* ]]; then
+        fail "retry-from-dev:$side" "expected './send_command $side concede --force'. Output: $OUT"
+    else
+        ok "retry-from-dev:$side"
+    fi
+done
 
 echo "--- a near-miss flag is refused, not read as --force ---"
 # A typo must not fall through to "no flag given" silently either; it must be

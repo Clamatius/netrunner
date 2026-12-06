@@ -294,6 +294,19 @@ case "$(cat "$TMP/output")" in
     *'(got: bad\033[31mkey)'*) check 'change-key-refusal-shows-backslashes-literally' 'literal' 'literal' ;;
     *) check 'change-key-refusal-shows-backslashes-literally' "$(cat "$TMP/output")" '...(got: bad\033[31mkey)...' ;;
 esac
+# A raw control byte typed into the key (a CR, say) is shown as '?': echoed
+# as-is, a CR returns the terminal to column one and overwrites the message
+# (queue review 2026-12-06, r2 F6).
+run_command corp change "$(printf 'bad\rkey')" 5
+if LC_ALL=C grep -q $'\r' "$TMP/output"; then
+    check 'change-key-refusal-shows-no-raw-cr' 'a raw CR reached the output' 'no raw CR'
+else
+    check 'change-key-refusal-shows-no-raw-cr' 'no raw CR' 'no raw CR'
+fi
+case "$(cat "$TMP/output")" in
+    *'(got: bad?key)'*) check 'change-key-refusal-marks-the-control-byte' 'marked' 'marked' ;;
+    *) check 'change-key-refusal-marks-the-control-byte' "$(cat "$TMP/output")" '...(got: bad?key)...' ;;
+esac
 # And the gate refuses nothing the engine accepts. Authority:
 # game.core.change-vals/change - its named keys plus the player properties its
 # else-branch takes (credit, click), every one a lowercase kebab name.
