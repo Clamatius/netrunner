@@ -2460,7 +2460,7 @@ case "$COMMAND" in
         # help precisely because it was unconfirmed (#280). It has one now, so
         # every seat can find it; the flag is what makes that safe.
         if [[ "${1:-}" != "--force" ]]; then
-            error "concede needs --force. It forfeits the game immediately: $CLIENT_NAME loses, the opponent is awarded the win, and this seat cannot undo it. Nothing was sent. If you mean it, repeat the same command with --force appended."
+            error "concede needs --force. It forfeits the game immediately: $CLIENT_NAME loses, the opponent is awarded the win, and this seat cannot undo it. Nothing was sent. If you mean it, run concede with --force as its only argument."
         fi
         shift
         # An unknown trailing argument means the caller is not sending what they

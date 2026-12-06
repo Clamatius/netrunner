@@ -104,16 +104,17 @@ else
     ok "no-flag-says-nothing-sent"
 fi
 
-# The retry advice names NO path and NO side: "repeat the same command with
-# --force appended". Each reconstructed spelling was wrong somewhere: a fixed
+# The retry advice names NO path and NO side: "run concede with --force as its
+# only argument". (Not "append --force": after `concede --forse` that gives
+# `--forse --force`, refused again - advisor pass 2026-12-06.) Each reconstructed spelling was wrong somewhere: a fixed
 # ./send_command from the repo root (r1 F13), a fixed ./dev/send_command from
 # dev/ (r2 F3), and $0 for `bash send_command` or a checkout path with a space
 # (r3 F4/F6). The caller's own command is right from wherever they ran it, and
 # with no side named the hint cannot point at the other seat (r2 F9).
 for side in corp runner; do
     run "$side" concede
-    if [[ "$OUT" != *"repeat the same command with --force appended"* ]]; then
-        fail "retry-is-the-callers-own-command:$side" "the refusal does not say to repeat the same command with --force. Output: $OUT"
+    if [[ "$OUT" != *"run concede with --force as its only argument"* ]]; then
+        fail "retry-is-the-callers-own-command:$side" "the refusal does not say to run concede with --force as its only argument. Output: $OUT"
     elif [[ "$OUT" == *"send_command"* ]]; then
         fail "retry-is-the-callers-own-command:$side" "the refusal reconstructs a send_command path again. Output: $OUT"
     else

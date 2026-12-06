@@ -151,7 +151,7 @@ fi
 case "$OUT" in
   *"Rerun it with the same make test-one command."*)
     case "$OUT" in
-      *"make test-one T="*) nope "a failing test is pointed back at make test-one, T not reprinted" "the hint reprints T again: $OUT" ;;
+      *"T="*|*"ai-basic-actions-test/whatever"*) nope "a failing test is pointed back at make test-one, T not reprinted" "the hint reprints T again: $OUT" ;;
       *) ok "a failing test is pointed back at make test-one, T not reprinted" ;;
     esac ;;
   *) nope "a failing test is pointed back at make test-one, T not reprinted" "$OUT" ;;
