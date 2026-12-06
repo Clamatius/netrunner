@@ -263,6 +263,58 @@ run_command runner wait 1 --since '(do (ai-actions/choose-option! 8) 0)'
 check 'expression-as-cursor-refuses' "$code" 'nonzero'
 check 'expression-as-cursor-sends-nothing' "$actions" ''
 
+# #258: `change`'s KEY lands OUTSIDE any string literal - `:$KEY` is read as
+# code - so clj_str cannot protect it and the #255 fix left it raw. This one
+# emitted two top-level forms, the second of which ended the turn.
+run_command corp change 'credit) (ai-actions/end-turn!) (comment' 5
+[[ "$code" -ne 0 ]] && code=nonzero
+check 'expression-as-change-key-refuses' "$code" 'nonzero'
+check 'expression-as-change-key-sends-nothing' "$actions" ''
+# A key with no code in it but the wrong shape is refused too: the gate is the
+# keyword's shape, not a blacklist of the characters this one exploit used.
+run_command corp change 'Credit' 5
+[[ "$code" -ne 0 ]] && code=nonzero
+check 'uppercase-change-key-refuses' "$code" 'nonzero'
+check 'uppercase-change-key-sends-nothing' "$actions" ''
+# The refusal names the key it refused, as typed. error() is `echo -e`, so a
+# backslash escape in the key would otherwise arrive as a live control byte
+# (#282's class): `\033[31m` must reach the seat as those seven characters.
+run_command corp change 'Credit' 5
+case "$(cat "$TMP/output")" in
+    *'(got: Credit)'*) check 'change-key-refusal-names-the-key' 'named' 'named' ;;
+    *) check 'change-key-refusal-names-the-key' "$(cat "$TMP/output")" '...(got: Credit)...' ;;
+esac
+run_command corp change 'bad\033[31mkey' 5
+if LC_ALL=C grep -q $'\033\\[31m' "$TMP/output"; then
+    check 'change-key-refusal-expands-no-escape' 'a live ESC[31m reached the output' 'no control bytes'
+else
+    check 'change-key-refusal-expands-no-escape' 'no control bytes' 'no control bytes'
+fi
+case "$(cat "$TMP/output")" in
+    *'(got: bad\033[31mkey)'*) check 'change-key-refusal-shows-backslashes-literally' 'literal' 'literal' ;;
+    *) check 'change-key-refusal-shows-backslashes-literally' "$(cat "$TMP/output")" '...(got: bad\033[31mkey)...' ;;
+esac
+# A raw control byte typed into the key (a CR, say) is shown as '?': echoed
+# as-is, a CR returns the terminal to column one and overwrites the message
+# (queue review 2026-12-06, r2 F6).
+run_command corp change "$(printf 'bad\rkey')" 5
+if LC_ALL=C grep -q $'\r' "$TMP/output"; then
+    check 'change-key-refusal-shows-no-raw-cr' 'a raw CR reached the output' 'no raw CR'
+else
+    check 'change-key-refusal-shows-no-raw-cr' 'no raw CR' 'no raw CR'
+fi
+case "$(cat "$TMP/output")" in
+    *'(got: bad?key)'*) check 'change-key-refusal-marks-the-control-byte' 'marked' 'marked' ;;
+    *) check 'change-key-refusal-marks-the-control-byte' "$(cat "$TMP/output")" '...(got: bad?key)...' ;;
+esac
+# And the gate refuses nothing the engine accepts. Authority:
+# game.core.change-vals/change - its named keys plus the player properties its
+# else-branch takes (credit, click), every one a lowercase kebab name.
+for key in memory hand-size tag bad-publicity agenda-point link credit click; do
+    run_command corp change "$key" 1
+    check "engine-key-$key-is-accepted" "$actions" "corp 7890|(ai-actions/change! :$key 1)"
+done
+
 # `advance` must REFUSE what its glob catches but the gate rejects. Defaulting
 # to 1 turned `0x2` - which the old code advanced TWICE on, via bash's own hex
 # reading - into a silent single advance. Refusing loudly is the honest answer.

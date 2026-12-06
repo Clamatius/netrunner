@@ -395,7 +395,15 @@ show_help_command() {
         echo "(Dev/test command — not used when playing a game. The list: help --dev)"
         return
     fi
-    echo "No help entry for '$cmd'. 'help' lists your side's commands; 'help --full' documents player commands, 'help --dev' dev/test ones. Some dispatcher commands have no entry yet."
+    # The trailing "Some dispatcher commands have no entry yet." was true only
+    # while `concede` was held out of help (#280). It has an entry now, and the
+    # census in send_command_help_test.sh requires every dispatcher arm to keep
+    # one, so the sentence would be a false claim about state — the same class
+    # this whole message was rewritten to remove, just understating instead of
+    # overstating. Dropped rather than reworded: a replacement saying the two
+    # views cover everything would be the false COMPLETENESS claim again
+    # (--full excludes every --dev command), which the source guard bans.
+    echo "No help entry for '$cmd'. 'help' lists your side's commands; 'help --full' documents player commands, 'help --dev' dev/test ones."
 }
 
 # Cut one command's entry (and any Flags block naming it) out of ONE rendered
@@ -646,6 +654,18 @@ ${GREEN}Basic Actions:${NC}
   draw            - Spend 1 click to draw 1 card
   end-turn [--force] - End your turn (requires --force if clicks remain)
   smart-end-turn  - Auto-end turn if safe (checks prompts, clicks, EOT triggers)
+  concede --force - Forfeit the game IMMEDIATELY: you lose, your opponent is
+                    awarded the win, and the log records '<your username>
+                    concedes.' — the USERNAME ('ai-corp' / 'ai-runner' by
+                    default), not the side, so a scrape for 'corp concedes'
+                    holds only while the username ends in the side word.
+                    --force is required; there is no confirmation prompt, and
+                    without the flag nothing is sent. This seat cannot undo it
+                    (the engine's only reversal needs BOTH players to send the
+                    /clear-win chat command). Resign a lost game with it — do
+                    not use it to get out of a stuck one: diagnose-blocker and
+                    peer-status are for that, and a concede is recorded as a
+                    real loss.
 
 ${GREEN}Tag & Virus Actions:${NC}
   remove-tag      - (Runner) Pay \$2 + click to remove a tag
@@ -1910,6 +1930,25 @@ case "$COMMAND" in
         DELTA="${2:-}"
         [[ -z "$KEY" ]] && error "Usage: send_command $CLIENT_NAME change <key> <delta>"
         [[ -z "$DELTA" ]] && error "Usage: send_command $CLIENT_NAME change <key> <delta>"
+        # $KEY is interpolated BARE, as a Clojure keyword - `:$KEY` - so it is
+        # read as CODE, not data, and clj_str cannot protect it (#258).
+        # `change 'credit) (ai-actions/end-turn!) (comment' 5` emitted TWO
+        # top-level forms, the second of which ended the turn.
+        #
+        # The shape is the gate, and it refuses nothing the engine accepts: the
+        # authority is game.core.change-vals/change, whose named keys are
+        # :memory :hand-size :tag :bad-publicity :agenda-point :link and whose
+        # else-branch takes any player property (:credit, :click) - every one a
+        # lowercase kebab name. A well-shaped unknown key stays the engine's to
+        # refuse, not ours to guess.
+        if [[ ! "$KEY" =~ ^[a-z][a-z0-9-]*$ ]]; then
+            # Shown as typed, but safe to print: control bytes become '?' (a raw
+            # CR would rewind the line), and backslashes are doubled because
+            # error() is `echo -e` and would expand them (#282's class).
+            shown="${KEY//[[:cntrl:]]/?}"
+            shown="${shown//\\/\\\\}"
+            error "change takes a state key, which is a lowercase name like credit, click or agenda-point (got: $shown)"
+        fi
         # `^-?[0-9]+$` - the optional SIGN is why a sweep anchored on
         # `^[0-9]+$` could not see this arm (both review seats found it there).
         num_arg_signed DELTA "Delta must be a number"
@@ -2393,6 +2432,50 @@ case "$COMMAND" in
         ;;
 
     concede)
+        # The gate sits BEFORE ensure_connection on purpose: a refusal must send
+        # nothing at all, not even the connection probe. concede_confirm_test.sh
+        # asserts the eval backend was never called, which is what pins this
+        # ordering — ensure_connection is itself a caller.
+        #
+        # Why a flag at all: concede forfeits the game outright. The engine logs
+        # "<username> concedes." — the USERNAME, not the side, because system-msg
+        # is (str username " " text ".") (game/core/say.clj:94-95) — and awards
+        # the win to the OPPONENT with reason "Concede"
+        # (game/core/winning.clj:67-72). This seat cannot take it back — the
+        # engine's only reversal is clear-win, reachable solely as the chat
+        # command /clear-win (game/core/commands.clj:508) and requiring BOTH
+        # sides to send it. Same house style as `end-turn --force`, for a worse
+        # consequence.
+        #
+        # The username detail is load-bearing downstream:
+        # dev/orchestrator/extract-results.sh greps for "corp concedes" and
+        # matches only because AI_USERNAME defaults to "ai-$CLIENT_NAME"
+        # (dev/start-ai-client-repl.sh, its AI_USERNAME default). Override that and the scrape breaks.
+        #
+        # This comment said "<side> concedes" and cited winning.clj:67 until a
+        # review seat caught it: the help entry had been corrected and its
+        # sibling here had not.
+        #
+        # It was also the last dispatcher arm with no help entry, held out of
+        # help precisely because it was unconfirmed (#280). It has one now, so
+        # every seat can find it; the flag is what makes that safe.
+        if [[ "${1:-}" != "--force" ]]; then
+            error "concede needs --force. It forfeits the game immediately: $CLIENT_NAME loses, the opponent is awarded the win, and this seat cannot undo it. Nothing was sent. If you mean it, run concede with --force as its only argument."
+        fi
+        shift
+        # An unknown trailing argument means the caller is not sending what they
+        # think they are. Refuse rather than concede and ignore it.
+        #
+        # The argv is deliberately NOT echoed back. error() is `echo -e`, so a
+        # backslash escape in the caller's own argument would be expanded into
+        # real control bytes — verified with od -c, `\033[31m` emerged as an ESC.
+        # That is #282's class (a display command's error text keeps its bytes),
+        # and the right fix is not to teach error() printf: ~100 callers use it
+        # and several rely on \n for multi-line usage text. The caller knows what
+        # it typed, so the count is enough to say what was wrong.
+        if [[ $# -gt 0 ]]; then
+            error "concede takes no arguments after --force ($# extra given). Nothing was sent."
+        fi
         ensure_connection
         info "Conceding game..."
         execute '(do
