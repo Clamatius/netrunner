@@ -219,7 +219,17 @@
                     (state/select-prompt-type? (:prompt-type prompt))
                     "run 'prompt' to inspect the card selection."
                     sole-choice (str "waiting for your confirmation → choose-value \"" sole-choice "\"")
-                    normalized-server "waiting for you to answer a prompt → run 'prompt', then choose-card <N> / choose-value \"<text>\""
+                    ;; #339: this named `choose-card <N>`, which choose-card!
+                    ;; REFUSES on a non-select prompt, and omitted the index
+                    ;; verb. The first fix named exact verbs instead, arguing the
+                    ;; cond above guarantees them — it does not: it never
+                    ;; consults value-prompt-kind, and both seats drove
+                    ;; {:choices {:number 3}} where `choose 0` is refused.
+                    ;; So the verb list is DELETED, not corrected:
+                    ;; show-pending-prompt! runs a few lines below for exactly
+                    ;; this state and prints the instruction for the prompt that
+                    ;; is actually up.
+                    normalized-server "waiting for you to answer a prompt"
                     :else "waiting for server selection")))
   (println (str "   Prompt: " (:msg prompt)))
   (when-not (state/waiting-prompt-type? (:prompt-type prompt))
@@ -807,7 +817,13 @@
                       entry-lines
                       [(str "⏸️  A subroutine needs input before the rest can fire: "
                             (:msg new-prompt))
-                       "   Resolve it (choose-value \"<label>\" / choose-card <N>), then firing continues."])
+                       ;; #339, round-2 MAJOR (both vendors): this is the MANUAL
+                       ;; twin that fire-unbroken-strategy-result's docstring
+                       ;; names, and the first pass of this fix changed only the
+                       ;; automated side — the orphaned-sibling failure the issue
+                       ;; is about, committed while fixing it. Same treatment:
+                       ;; no verb named for an unchecked prompt type.
+                       "   Resolve it — run 'prompt' for its choices — then firing continues."])
        :result {:status :waiting-input :ice ice-title :prompt new-prompt}}
 
       (seq new-entries)

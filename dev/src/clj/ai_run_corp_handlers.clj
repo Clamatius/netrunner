@@ -431,7 +431,10 @@
       (some? new-prompt)
       {:lines [(format "⏸️  A subroutine on %s opened a prompt the Corp must resolve: %s"
                        ice-title (:msg new-prompt))
-               "   Resolve it (choose-value \"<label>\" / choose-card <N>), then continue the run."]
+               ;; #339: named choose-value/choose-card for a prompt whose type
+               ;; is unchecked (only the waiting arm above is excluded). No verb
+               ;; named now — see the note in handle-paid-ability-window.
+               "   Resolve it — run 'prompt' for its choices — then continue the run."]
        :result (assoc base
                       :status :decision-required
                       :wake-reason :sub-opened-prompt
@@ -1115,7 +1118,44 @@
                            run-phase))
           (when-let [msg (:msg my-prompt)]
             (println (format "   Prompt: %s" msg)))
-          (println "   → answer it (e.g. `choose-value`/`choose-card`), then continue")
+          ;; #339. This sentence names NO answer verb, and that is the fix rather than a
+          ;; weaker version of the old one. Three drafts were each wrong:
+          ;;   1. `answer it (e.g. choose-value/choose-card)` — omitted `choose <N>`,
+          ;;      the verb a non-select numbered prompt takes, and named `choose-card`,
+          ;;      which is refused there.
+          ;;   2. Listing all three verbs — still a CLAIM that one of them fits. A
+          ;;      round-2 seat drove a select with one UUID-backed Done and no selectable
+          ;;      cards (a shape named in surface-blocking-prompt's own docstring):
+          ;;      `choose 0` and `choose-card 0` are both refused, only
+          ;;      `choose-value "Done"` answers it.
+          ;;   3. `choose-value <text>` unquoted — `dev/send_command`'s arm is
+          ;;      `VALUE="${1:-}"`, one positional arg, so a label like `Server 10`
+          ;;      arrives as `Server`. The text this replaced carried the inner quotes
+          ;;      and was right about that; draft 3 was a REGRESSION.
+          ;; So it points at `prompt` (no required argument, always runnable) and
+          ;; promises nothing about what `prompt` prints — #323 settled on "one sentence
+          ;; with no claim in it" after three rounds, and drafts 1-3 are that lesson
+          ;; being relearned. The type is unchecked here, so any verb is a guess.
+          ;; The `continue` tail STAYS. A round-2 seat refuted the case for
+          ;; removing it: the ORDINARY pass route is suppressed before any send
+          ;; — `ai_run_pass.clj:180` returns :continue-suppressed-already-passed
+          ;; — so a seat following this line in the state that reaches it does
+          ;; not advance the window. Driven in four we-passed states, nothing
+          ;; was sent.
+          ;;
+          ;; NOT a general claim about `continue`, which an earlier draft of
+          ;; this comment made and an advisor pass then refuted: the DELIBERATE
+          ;; second pass does send it. `ai_runs.clj:1587` calls
+          ;; `pass-priority! :second-pass? true`, whose own comment says it
+          ;; "bypasses the #98 already-passed guard", and that is the #31
+          ;; self-advance working as designed. So the engine's side-check-free
+          ;; advance branch IS reachable — just not by this advice.
+          ;;
+          ;; The original error was reading the ENGINE's continue dispatch and
+          ;; then reasoning about the PUBLIC command (`n-senders-one-command`),
+          ;; and the seat still needs a way to resume after this terminal
+          ;; :decision-required.
+          (println "   → answer it — run 'prompt' for its choices — then continue")
           {:status :decision-required
            :wake-reason :blocking-prompt-at-run-window
            :action :awaiting-own-prompt
