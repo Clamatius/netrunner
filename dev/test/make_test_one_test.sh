@@ -143,15 +143,18 @@ else
 $OUT"
 fi
 # r1 F4: on a genuine failure the recipe used to end with lein's bad hint as its
-# last word. It must point back at itself instead. The command it prints is
-# SINGLE-QUOTED (r2 I5): unquoted, an existing test name with a `?` in it —
-# game.core.flags-test/can-score?-test — dies with "no matches found" when
-# pasted into zsh, before make runs, so the one command this message exists to
-# supply would not work.
+# last word. It must point back at itself instead. It used to REPRINT T as a
+# single-quoted command (r2 I5: unquoted, a `?` name dies in zsh before make
+# runs), and that reprint was wrong for an apostrophe in a name and for an
+# inherited T holding a `$` (queue review 2026-12-06, r3 F2/F8). It now names
+# no T at all: the caller's own command is the working one.
 case "$OUT" in
-  *"make test-one T='ai-basic-actions-test/whatever'"*)
-    ok "a failing test is told the working rerun command, shell-quoted" ;;
-  *) nope "a failing test is told the working rerun command, shell-quoted" "$OUT" ;;
+  *"Rerun it with the same make test-one command."*)
+    case "$OUT" in
+      *"make test-one T="*) nope "a failing test is pointed back at make test-one, T not reprinted" "the hint reprints T again: $OUT" ;;
+      *) ok "a failing test is pointed back at make test-one, T not reprinted" ;;
+    esac ;;
+  *) nope "a failing test is pointed back at make test-one, T not reprinted" "$OUT" ;;
 esac
 # r2 I4: this branch fires on EVERY non-zero exit, including lein missing from
 # PATH (127) and a crash before any test ran, so it may not claim a test failed.
@@ -203,7 +206,7 @@ refuses_for_our_reason "a T with no /test-name is refused" "usage:"
 # ran ns/a and went GREEN for a selector nobody named. The stub reports success
 # here, so a refusal can only be the gate. One case per reader terminator, so
 # shrinking the refused set is seen.
-for bad in ' ' "$(printf '\t')" ',' ';' '(' ')' '[' ']' '{' '}' '"' '`' '~' '^' '@' '\'; do
+for bad in ' ' "$(printf '\t')" "$(printf '\034')" "$(printf '\037')" "$(printf '\302\240')" "$(printf '\343\200\200')" ',' ';' '(' ')' '[' ']' '{' '}' '"' '`' '~' '^' '@' '\'; do
   run_target "Ran 1 tests containing 1 assertions." 0 test-one "T=ai-basic-actions-test/test-x${bad}typo"
   refuses_for_our_reason "a T containing $(printf '%q' "$bad") is refused" "a single Clojure symbol"
   [ -z "$ARGV" ] && ok "a T containing $(printf '%q' "$bad") never reaches lein" \
@@ -240,19 +243,22 @@ done
 # so an unquoted "$T" at the lein call globs against the recipe's cwd. Pin it by
 # running make from a scratch cwd holding two files the glob would match.
 GLOBCWD="$TMP/globcwd"
-mkdir -p "$GLOBCWD/ai-x-test" && touch "$GLOBCWD/ai-x-test/a1" "$GLOBCWD/ai-x-test/a2" \
+# The glob sits on BOTH sides of the slash: the namespace word lein gets is cut
+# from T, so an unquoted "$ns" globs too (r3 F3).
+mkdir -p "$GLOBCWD/ai-x-tesA" "$GLOBCWD/ai-x-tesB" \
+  && touch "$GLOBCWD/ai-x-tesA/a1" "$GLOBCWD/ai-x-tesA/a2" "$GLOBCWD/ai-x-tesB/a1" \
   || die "could not build the glob fixture"
 : > "$TMP/argv"
 OUT="$(cd "$GLOBCWD" && env -u T -u MAKEFLAGS -u MAKEOVERRIDES PATH="$TMP/bin:$PATH" \
          NR316_ARGV="$TMP/argv" NR316_SUMMARY="Ran 1 tests containing 1 assertions." NR316_RC=0 \
-         make -f "$REPO_ROOT/Makefile" test-one 'T=ai-x-test/a?' 2>&1)"
+         make -f "$REPO_ROOT/Makefile" test-one 'T=ai-x-tes?/a?' 2>&1)"
 RC=$?
 ARGV="$(cat "$TMP/argv" 2>/dev/null || true)"
-if [ "$RC" -eq 0 ] && [ "$ARGV" = "test|ai-x-test|:only|ai-x-test/a?|" ]; then
+if [ "$RC" -eq 0 ] && [ "$ARGV" = "test|ai-x-tes?|:only|ai-x-tes?/a?|" ]; then
   ok "a glob-bearing T reaches lein as ONE argument, unexpanded"
 else
   nope "a glob-bearing T reaches lein as ONE argument, unexpanded" \
-       "rc=$RC; expected argv test|ai-x-test|:only|ai-x-test/a?| (a1 and a2 exist in the cwd)
+       "rc=$RC; expected argv test|ai-x-tes?|:only|ai-x-tes?/a?| (ai-x-tesA/a1, a2 and ai-x-tesB/a1 exist in the cwd)
 got: $ARGV
 $OUT"
 fi

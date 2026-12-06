@@ -104,30 +104,20 @@ else
     ok "no-flag-says-nothing-sent"
 fi
 
-# The retry it suggests has to run from where the caller ran this one. Seats
-# run `./dev/send_command <side> ...` from the repo root (dev/seats/
-# template-*.md); the script's own usage header runs `./send_command` from
-# dev/. A fixed spelling is wrong in one of them (queue review 2026-12-06: r1
-# F13 found ./send_command failing from the root, r2 F3 found ./dev/send_command
-# failing from dev/), so the hint echoes the path it was invoked by. Both sides,
-# because a hint that names the wrong SIDE concedes the other seat (r2 F9).
-REPO_ROOT="$(cd "$(dirname "$SEND_CMD")/.." && pwd)"
-run_from() {  # dir invocation side
-    : > "$STUB_CALLS"
-    OUT=$(cd "$1" && AI_EVAL="$STUB" NR_NO_AUTO_PROMPT=1 "$2" "$3" concede 2>&1) && CODE=0 || CODE=$?
-}
+# The retry advice names NO path and NO side: "repeat the same command with
+# --force appended". Each reconstructed spelling was wrong somewhere: a fixed
+# ./send_command from the repo root (r1 F13), a fixed ./dev/send_command from
+# dev/ (r2 F3), and $0 for `bash send_command` or a checkout path with a space
+# (r3 F4/F6). The caller's own command is right from wherever they ran it, and
+# with no side named the hint cannot point at the other seat (r2 F9).
 for side in corp runner; do
-    run_from "$REPO_ROOT" ./dev/send_command "$side"
-    if [[ "$OUT" != *"./dev/send_command $side concede --force"* ]]; then
-        fail "retry-from-repo-root:$side" "expected './dev/send_command $side concede --force'. Output: $OUT"
+    run "$side" concede
+    if [[ "$OUT" != *"repeat the same command with --force appended"* ]]; then
+        fail "retry-is-the-callers-own-command:$side" "the refusal does not say to repeat the same command with --force. Output: $OUT"
+    elif [[ "$OUT" == *"send_command"* ]]; then
+        fail "retry-is-the-callers-own-command:$side" "the refusal reconstructs a send_command path again. Output: $OUT"
     else
-        ok "retry-from-repo-root:$side"
-    fi
-    run_from "$REPO_ROOT/dev" ./send_command "$side"
-    if [[ "$OUT" != *"./send_command $side concede --force"* || "$OUT" == *"./dev/send_command"* ]]; then
-        fail "retry-from-dev:$side" "expected './send_command $side concede --force'. Output: $OUT"
-    else
-        ok "retry-from-dev:$side"
+        ok "retry-is-the-callers-own-command:$side"
     fi
 done
 

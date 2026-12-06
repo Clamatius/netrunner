@@ -151,15 +151,17 @@ test:
 # because only one of the two routes needs the escaping. Either way T is
 # something you type: it is not a trust boundary.
 #
-# A T that is not ONE Clojure symbol is refused before lein runs. lein READS
-# the :only selector and keeps only its first form, so `T='ns/a typo'` or
-# `T=ns/a,ns/b` ran ns/a and went green for a selector nobody named (queue
-# review 2026-12-06, r1 F1 and r2 F7/F8). The refused set is the reader's
-# token terminators: whitespace and , ; ( ) [ ] { } " ` ~ ^ @ \ . None can
-# appear in a symbol, so nothing legitimate is refused (' # ? ! * + > & are
-# legal symbol characters and pass). With these refused, a T that gets past
-# the gate cannot word-split at the lein call or close a double-quoted string
-# in this recipe; case 8 drives a payload that does get past it.
+# A T that is not ONE Clojure symbol in printable ASCII is refused before lein
+# runs. lein READS the :only selector and keeps only its first form, so
+# `T='ns/a typo'` or `T=ns/a,ns/b` ran ns/a and went green for a selector nobody
+# named (queue review 2026-12-06, r1 F1, r2 F7/F8). The gate is an ALLOWLIST
+# (0x21-0x7E, under LC_ALL=C) minus the reader's ASCII terminators
+# , ; ( ) [ ] { } " ` ~ ^ @ \ : the reader also ends a symbol at 0x1C-0x1F and
+# at Unicode spaces (r3), which a denylist of [[:space:]] let through. It refuses
+# non-ASCII symbol characters too; no deftest name in this tree has one
+# (5164 checked, 2026-12-06). With this in place a T that gets past the gate
+# cannot word-split, close a double-quoted string or open a substitution; the
+# one expansion left is a glob (? and * are symbol characters), which case 8 pins.
 #
 # Guarded by dev/test/make_test_one_test.sh.
 test-one:
@@ -168,10 +170,10 @@ test-one:
 	  echo "   eg: make test-one T=ai-basic-actions-test/test-end-turn-waits-for-the-engine-before-describing-the-board"; \
 	  exit 2; \
 	fi
-	@case "$$T" in \
-	  *[[:space:]]*|*[,\;\(\)\{\}\"~^@]*|*\[*|*\]*|*\`*|*\\*) \
-	     echo "error: T must be ONE <namespace>/<test-name>, a single Clojure symbol:"; \
-	     echo "       no whitespace and none of  , ; ( ) [ ] { } \" \` ~ ^ @ \\"; \
+	@LC_ALL=C; case "$$T" in \
+	  *[!!-~]*|*[,\;\(\)\{\}\"~^@]*|*\[*|*\]*|*\`*|*\\*) \
+	     echo "error: T must be ONE <namespace>/<test-name>, a single Clojure symbol in printable ASCII:"; \
+	     echo "       no whitespace, no control or non-ASCII characters, and none of  , ; ( ) [ ] { } \" \` ~ ^ @ \\"; \
 	     echo "       lein reads the selector and keeps only its first form, so a green would not be the test you named."; \
 	     exit 2 ;; \
 	  */*) ;; \
@@ -186,7 +188,7 @@ test-one:
 	  if [ $$rc -ne 0 ]; then \
 	    echo ""; \
 	    echo "make test-one: lein exited $$rc — its output is above."; \
-	    printf '%s\n' "  Rerun it with:  make test-one T='$$T'"; \
+	    echo "  Rerun it with the same make test-one command."; \
 	    echo "  NOT with the \`lein test :only ...\` hint printed above — for a"; \
 	    echo "  dev/test namespace that command runs 0 tests and exits 0 (#316)."; \
 	    exit $$rc; \
