@@ -189,6 +189,28 @@ assert_contains "help no-such-command" "$nope" "No help entry for 'no-such-comma
 # Changed deliberately, not quietly (#283).
 assert_contains "help no-such-command" "$nope" "help --full"
 assert_contains "help no-such-command" "$nope" "help --dev"
+# And the sentence that USED to trail it must stay gone. "Some dispatcher
+# commands have no entry yet." was true only while `concede` was held out of
+# help (#280). It was MEASURED false when concede got its entry: of the
+# dispatcher's 102 arm labels, `concede` was the only one with no entry in any
+# view and the only one `help <cmd>` denied, so documenting it emptied the set
+# the sentence describes.
+#
+# Two review seats found I had removed the sentence with nothing pinning it:
+# restoring it left the suite green, because the source guard further down bans
+# only TOTALITY words and this one UNDERSTATES. An absence assertion is the only
+# thing that can see it.
+#
+# LIMIT, stated because the thing that would have covered it is not here: this
+# assertion pins the sentence's absence, NOT the fact that makes it false. A
+# future arm added without a help entry would make the sentence true again and
+# this assertion wrong. Closing that needs the census — see the block further
+# down on why three attempts at one were removed, and the follow-up issue.
+if grep -qiE 'no entry yet|some (dispatcher )?commands (have|lack)' <<<"$nope"; then
+    fail "the miss message claims some dispatcher commands have no entry; that set was measured empty when concede got its entry"
+else
+    pass "miss message makes no 'some commands have no entry' claim"
+fi
 
 # ── #280 / #281 / #283: discoverability ──────────────────────────────────────
 #
@@ -234,15 +256,45 @@ assert_entry() {
     fi
 }
 
-# The nine measured by an anchored census over the dispatcher's arm labels.
-# `concede` is deliberately NOT here: it is held pending #279's decision on side
-# detection (documenting it would advertise an unconfirmed, irreversible
-# game-ender whose no-side form silently prints help). If #279 is decided and
-# concede gets an entry, add it to this list.
+# The nine measured by an anchored census over the dispatcher's arm labels,
+# plus `concede`.
+#
+# `concede` was held out of this list on purpose, pending #279's decision on
+# side detection: documenting it would have advertised an unconfirmed,
+# irreversible game-ender whose no-side form silently printed help. #279 is
+# closed and merged, so the no-side form now refuses and sends nothing — and
+# the arm itself now requires --force (pinned by concede_confirm_test.sh), so
+# the "unconfirmed" half is retired rather than ignored. It was the LAST
+# dispatcher arm with no entry in any view, measured over all 102 arm labels.
+#
+# This list is what keeps `concede` documented — deleting its entry fires three
+# of the assertions here. What this list CANNOT do is notice the NEXT arm added
+# without an entry: it names ten commands, it does not enumerate the dispatcher.
+# That is what the census was for; see the block further down.
 for c in status-compact board-compact hand-text log-compact \
-         game-over-status 'game-over?' peer-status bot-status change; do
+         game-over-status 'game-over?' peer-status bot-status change concede; do
     assert_entry "$c"
 done
+# The entry has to carry the flag, or the documentation and the gate can drift:
+# an entry that says "forfeit the game" without saying --force sends a seat to
+# a command that will refuse it, which is the misleading-output class again.
+cc="$("$SEND_CMD" corp help concede 2>&1)"
+assert_contains "help concede" "$cc" "--force"
+# The entry's factual claim about the LOG, pinned because it shipped wrong once.
+# The first draft said the log records '<side> concedes'. It does not: system-msg
+# is `(str username " " text ".")` (src/clj/game/core/say.clj:94-95), so the line
+# carries the USERNAME and a trailing period — `ai-corp` by default
+# (dev/start-ai-client-repl.sh:35). A review seat caught it against source.
+# This matters downstream: dev/orchestrator/extract-results.sh greps for
+# 'corp concedes', which matches only because the default username ends in the
+# side word. Ban the wrong claim and require the right one, so a prose "tidy-up"
+# cannot quietly reinstate it.
+if grep -qF "'<side> concedes'" <<<"$cc"; then
+    fail "help concede claims the log records '<side> concedes'; system-msg writes the USERNAME"
+else
+    pass "help concede does not claim the log carries the side"
+fi
+assert_contains "help concede" "$cc" "username"
 # `help` itself: the discovery verb denied its own name ("No help entry for
 # 'help'"), which is the misleading-output class this change exists to remove.
 #
@@ -253,6 +305,40 @@ done
 # its own text.
 assert_entry help
 assert_contains "full help" "$full" "Your side's commands"
+
+echo
+echo "Dispatcher census (#280): NOT built here — see the follow-up issue"
+# This is where a census of "every dispatcher arm has a help entry" belongs, and
+# #280 asked for one. Three attempts at it were REMOVED rather than patched a
+# third time, and the reason is worth leaving in place so the next person does
+# not rebuild the same thing:
+#
+#   attempt 1  a strict regex `^    \(?[a-zA-Z*]...\)$`. Two review seats found
+#              four valid bash spellings it could not read — `label) echo hi ;;`
+#              (close paren not at EOL), `--dry-run)` (charset), `'quoted-arm')`
+#              (leading quote), `novel-arm | another-arm)` (spaces round the
+#              pipe). All four dispatch. The guard went BLIND, not red.
+#   attempt 2  a loose-minus-strict differential meant to refuse any spelling
+#              the regex could not read. Both seats of the next round found it
+#              shares the SAME exact-four-space assumption, so `  two-space-arm)`,
+#              a tab-indented arm and an eight-space arm all dispatch while the
+#              census, the route sweep AND the differential stay green.
+#
+# A guard that is green over three known holes is worse than no guard: it buys
+# false confidence. `send_command_timeout_test.sh:514-560` already solved this
+# after three rounds of its own — an indentation-agnostic over-inclusive scan,
+# then ask the DISPATCHER itself (its `*)` arm prints "Unknown command", so
+# send_command is the authority and no regex of ours has to be right). That
+# needs a stub eval backend and executes every candidate (~65ms each), which is
+# a harness this REPL-free file does not have.
+#
+# What survives here is the part that never depended on an extractor: the
+# assert_entry list above pins ten named commands by literal compare, `concede`
+# among them. That is what keeps #280's titled defect fixed.
+#
+# Building the census on the proven derivation is filed separately, with the
+# reproductions for all seven spellings and the stderr/exit-status hole a seat
+# found in the route sweep.
 
 echo
 echo "Run flags (#281): each has its OWN entry line in a Flags section"
@@ -361,8 +447,11 @@ for label_out in "help rez:$full_hit" "help nuke-state:$dev_hit" "help no-such-c
     lbl="${label_out%%:*}"; body="${label_out#*:}"
     # Widened: the first version banned 'every command' and 'documents every
     # one', and my own replacement wording 'documents every PLAYER command' slid
-    # straight past it — still a completeness claim, still false (concede is a
-    # player command held out of --full). Ban the claim shape, not one phrasing.
+    # straight past it — still a completeness claim, still false at the time
+    # (`concede` was a player command held out of --full). `concede` is
+    # documented now, but the ban stays: --full still excludes every --dev
+    # command, so a totality claim beside it is false for that set alone.
+    # Ban the claim shape, not one phrasing.
     if grep -qiE 'every ([a-z]+ )?command|documents every|all of them' <<<"$body"; then
         fail "$lbl: trailer still claims --full documents every command"
     else
