@@ -639,7 +639,7 @@
               :resync-failed))))
       (do
         (println "❌ Could not find any game to rejoin")
-        (println "   Try: list-lobbies + join + resync manually")
+        (println "   Try: 'list-lobbies' to see what the server still has.")
         (teardown-verdict)))))
 
 (defn sync-verdict!

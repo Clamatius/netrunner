@@ -1688,7 +1688,34 @@
       (do
         (println (format "⚠️  In a game, but no seat identified — %s needs a side." what))
         (println "   The board is here; our uid matched neither player (stripped user info?).")
-        (println "   → 'resync' to re-request the full state; 'status' still works.")
+        ;; #323 was that this sentence named a BARE `resync`, which dies on a
+        ;; usage error. The first cut of the fix printed `resync <id>` here,
+        ;; reasoning that `board?` true means the game has STARTED. That is
+        ;; FALSE, and a round-1 review seat drove it: `leave-game!` keeps
+        ;; :game-state, so after leaving game A and joining UNSTARTED lobby B the
+        ;; client holds B's :gameid, A's board and no side — this very arm — and
+        ;; following a runnable resync there nils :lobby-state and converts a
+        ;; healthy lobby into a failed resync (#321's round-2 MAJOR, re-armed).
+        ;; Reproduced locally before this rewrite.
+        ;;
+        ;; So: no resync in any form. The round-2 panel then caught the
+        ;; sentence that replaced it making a FALSE PROMISE — it said `status`
+        ;; classifies this state and says what recovers it. Driven, `status`
+        ;; prints an ordinary GAME STATUS here with no word about the seat, and
+        ;; for a finished game's leftover board it prints that game's GAME OVER.
+        ;; The comment that justified it was false too: print-no-board-cause!'s
+        ;; only callers are start-turn! and end-turn!, never `status`.
+        ;;
+        ;; `ai_basic_actions.clj`'s :no-game-state arm records that #321's DRAFT 3
+        ;; made this same claim, cited this same function for it, and was refuted
+        ;; — "What survives all three rounds is one sentence with no claim in
+        ;; it." A third draft still predicted: "'board' and 'log' still read
+        ;; this game; acting needs a seat" — and an advisor pass drove it. In the
+        ;; leftover state "this game" is game A while the client sits in lobby B,
+        ;; and "acting needs a seat" is wrong too: the client IS seated in B, it
+        ;; has no SIDE because B has not started. So this sentence claims nothing
+        ;; about any other surface, and nothing about which state this is.
+        (println "   → This client holds a cached board and no side; nothing here can be acted on.")
         nil)
 
       :else
@@ -2524,7 +2551,7 @@
       ;; so there is no phase line above to reconcile — the seat has to be told the
       ;; window is real anyway, or "no run" reads as "nothing to do".
       "      (The encounter outlived its run — it is still live, and still yours to resolve.)")
-    "      • Break it with an icebreaker — `abilities \"<breaker>\"` then `use-ability`; that path does not depend on the phase."
+    "      • Break it with an icebreaker — `abilities \"<breaker>\"` then `use-ability \"<breaker>\" <n>`; that path does not depend on the phase."
     (cond
       (= tank-state :signalled)
       (format "      • Your tank on %s already stands and the Corp has the signal — it owes the subs; do not re-tank." ice-title)
@@ -3553,7 +3580,15 @@
            (println "   This game DOES publish them; they were dropped at ingest because a")
            (println "   client with no side cannot be attributed, and leaking a seat's list")
            (println "   is not recoverable. A trusted observer can retain both with")
-           (println "   `(reset! ai-state/keep-open-decklists true)` then `resync`.")
+           ;; Round-1 panel F2/F10: this is the SPECTATOR arm (guarded by
+           ;; `(not side)`), and the first cut sent it to the CLI `resync <id>`.
+           ;; That runs reconnect-game!, which writes :side from the username —
+           ;; so the observer acquires a seat's side, every (nil? side) guard
+           ;; then passes, and this spectator view becomes unreachable. The
+           ;; neighbouring instruction is already a REPL form; this is the REPL
+           ;; resync that goes with it, not the seat command.
+           (println (format "   `(reset! ai-state/keep-open-decklists true)` then `(ai-connection/resync-game! \"%s\")`."
+                            (or (:gameid cs) "<game-id>")))
            (println "   (It is an atom, not a dynamic var: ingest runs on the socket")
            (println "    receive thread, so a `binding` would never reach it.)"))
 
@@ -3573,19 +3608,22 @@
          (println "   Decklists reach the client only when the lobby was created with open")
          (println "   decklists — gateway and precon games turn that on automatically.")
          (println "   If the game has not started, they arrive with the first full state;")
-         (println "   `resync` if you believe one should be here."))
+         (println (format "   `%s` if you believe one should be here."
+                          (core/resync-command cs))))
 
        (not (contains? decklists side))
        (do
          (println "📋 Your decklist was published, but this client ingested the state before")
          (println "   it knew its side, so fail-closed dropped both lists.")
-         (println "   `resync` re-acquires yours with the next full state."))
+         (println (format "   `%s` re-acquires yours with the next full state."
+                          (core/resync-command cs))))
 
        (empty? (get decklists side))
        (do
          (println "📋 A decklist was published for you, but it is EMPTY.")
          (println "   That is not a normal state — the game published the key and no cards.")
-         (println "   `resync`, and report it if it persists."))
+         (println (format "   `%s`, and report it if it persists."
+                          (core/resync-command cs))))
 
        :else
        (print-side-decklist!

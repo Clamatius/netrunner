@@ -1016,7 +1016,16 @@
         ;; #142: `board?`, not truthiness — a raw diff vector in :game-state
         ;; would otherwise be reported to the seat as "a board is still cached".
         (println (if (state/board? (:game-state client-state))
-                   "❌ This client has no side, so there is no hand to discard from (a board is still cached — try 'status', or 'resync' if you expect to be seated)."
+                   ;; #323 was the bare 'resync' here. Round-1 panel F14: this
+                   ;; is the same sideless-with-board state as refuse-no-seat!,
+                   ;; so the same answer: no resync in any form, and no claim
+                   ;; about what another surface would print.
+                   ;; A runnable resync here is #321's round-2 MAJOR for a
+                   ;; leftover board under an unstarted lobby's :gameid, and for
+                   ;; a spectator it acquires a seat's side.
+                   ;; Round-2 panel: "'status' says whether a seat is coming"
+                   ;; was false. No claim about another surface's output.
+                   "❌ This client has no side, so there is no hand to discard from (a board is still cached, but there is no seat to discard for)."
                    "❌ Not in a game — nothing to discard."))
         nil)
       (let [discarded (ws/handle-discard-prompt! side)]

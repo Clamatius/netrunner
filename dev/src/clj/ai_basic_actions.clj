@@ -22,7 +22,26 @@
   [what]
   (println (format "⛔ Refusing %s: this client has no side — no turn of yours to act on." what))
   (if (get-in @state/client-state [:game-state])
-    (println "   A board is cached, so you may be spectating or awaiting a seat: try 'status', then 'resync'.")
+    ;; #323, and the round-1 panel's F14: this arm names NO resync, in any
+    ;; form. :side is nil here, which is exactly the state that CANNOT tell a
+    ;; started game from a leftover board — `leave-game!` nils :gameid/:side and
+    ;; deliberately KEEPS :game-state, so joining an unstarted lobby B leaves A's
+    ;; board cached under B's :gameid. Making the advice runnable there is #321's
+    ;; round-2 MAJOR (resync-game! -> clear-game-state! nils :lobby-state, the
+    ;; server returns nothing for a lobby with no :state, and a healthy lobby
+    ;; becomes a failed resync) — DRIVEN, not argued, after the first cut of this
+    ;; fix armed it. Worse for a spectator: the CLI's resync runs
+    ;; reconnect-game!, which writes :side from the username, so a watcher ends
+    ;; up reading a seat's board as its own.
+    ;;
+    ;; Three drafts of the SENTENCE, each wrong in the same way — it predicted
+    ;; something it had not driven. "'status' says which" (round-2 panel): false,
+    ;; a spectator's `status` and a seatless seat's are byte-identical and
+    ;; neither names the seat state. "may be spectating, or awaiting a seat"
+    ;; (advisor pass): the two-item hedge reads as exhaustive and omits the
+    ;; commonest state — post-teardown, where the client is neither, it LEFT.
+    ;; What is left is the one fact every state here shares.
+    (println "   A board is cached, but this client holds no side in it.")
     (println "   Not in a game. Join one, or ./dev/reset.sh for a fresh game."))
   (core/with-cursor {:status :error :reason :no-side}))
 
@@ -492,6 +511,17 @@
 
     ;; A nil :side coexists with a perfectly valid board — a spectator is exactly
     ;; that — so the advice is about the SEAT, not the board.
+    ;;
+    ;; DEFERRED, named here rather than only in a review note (#323's "Related,
+    ;; and worth doing together"): "rejoin as a player" carries NO command, which
+    ;; is honest but unactionable. It stays that way on purpose. An actionable
+    ;; rejoin route from this state runs the resync path, and that is exactly the
+    ;; #321 round-2 / #323 hazard — a leftover board under an unstarted lobby's
+    ;; :gameid cannot be told apart from a started game here, so a runnable
+    ;; rejoin would convert a healthy lobby into a failed resync. Making this
+    ;; actionable needs the states discriminated FIRST, which is its own change.
+    ;; Note also that this text is unquoted, so ai-advice-dispatchable-test
+    ;; cannot see it — the documented quoted-needle gap, with a live instance.
     :no-side
     "❌ Cannot perform action: This client holds no seat in the game\n   Without a side there is nothing to act as — use 'status' to check, then rejoin as a player"
 
@@ -1871,7 +1901,16 @@
         (println "")
         (println "⚠️  Cannot auto-end turn: Active prompt must be resolved first")
         (println (format "   Prompt: %s" (:msg prompt)))
-        (println "💡 Use 'prompt' command to see choices, or 'choose' to respond")
+        ;; #323 was that this said a BARE 'choose', which is a usage error. The
+        ;; first cut of the fix made it 'choose <N>' — runnable, and WRONG for a
+        ;; prompt that is not a numbered choice: round-1 panel F1 drove
+        ;; `choose 0` into `choose-option!` on a select prompt and it was
+        ;; refused, leaving the prompt pending. `prompt` here is ANY type, so
+        ;; naming one answering command is a guess. This is the wording the
+        ;; display surfaces already use for exactly this reason (ai_display's
+        ;; "Use 'prompt' to see choices, then ..." line) — one phrasing, not a
+        ;; fourth.
+        (println "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'")
         (flush))
 
       ;; End-of-turn obligations (#103 rez window, scorable agendas; merged by

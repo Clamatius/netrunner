@@ -2026,6 +2026,32 @@
   (boolean (and (encounter-window? state)
                 (nil? (get-in state [:game-state :encounters :ice])))))
 
+(defn resync-command
+  "The `resync` a seat can actually RUN, as a printable string, for this client.
+
+   `resync` takes a game id — `dev/send_command` errors on a bare one with
+   \"Usage: send_command <side> resync <game-id>\" — so seat-facing text that
+   advises it must carry the id. Eight surfaces advised a BARE `resync`; a seat
+   that followed any of them got usage help and no recovery (#323, and #321's
+   round-1 MAJOR before it, which is the same sentence one surface over).
+
+   Pure; `state` is the full client-state. `:gameid` is held by every client
+   that is in a game AND by a spectator (`watch-game!` sets it), so the id is
+   usually there. `leave-game!` nils `:gameid` and deliberately KEEPS
+   `:game-state`, so a post-teardown client has a board and no id: that is the
+   one state this cannot make runnable, and it falls back to the `<game-id>`
+   placeholder rather than printing `resync null`. The placeholder matches
+   `unnameable-encounter-lines`, which chose it under review for this same
+   state — one fallback, not a second policy.
+
+   It does NOT decide whether resync is the right move. That is the caller's,
+   and #321's round-2 MAJOR is why: making this advice executable in a state it
+   is wrong for (a seated player in a lobby that has not STARTED) converts a
+   healthy lobby into a failed resync. A site whose state cannot want a resync
+   must not call this — it should say something else."
+  [state]
+  (str "resync " (or (:gameid state) "<game-id>")))
+
 (declare owns-run-window?)   ; defined below, with run-window-owner
 
 (defn unnameable-encounter-lines
