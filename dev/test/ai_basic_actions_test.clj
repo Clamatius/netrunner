@@ -2035,6 +2035,143 @@
 
 (defn- settle! [] (some-> @in-flight-diff deref) (reset! in-flight-diff nil))
 
+;; #314: the wall-clock numbers a late-diff test races, named together so the
+;; margins between them are visible in ONE place instead of being an accident of
+;; magic literals in five separate tests.
+;;
+;; `wait-for-state!` polls every 50ms against an ABSOLUTE deadline. A late-diff
+;; test needs TWO margins, and they pull in opposite directions:
+;;
+;;   budget - delay   tolerance. How much scheduling slack the box may eat
+;;                    before a CORRECT run is called a timeout. Too small and
+;;                    the suite reds against working code — that is #314.
+;;   delay  - 0       the pin. The diff must land after the production code
+;;                    would have read state, or the test passes against the
+;;                    very #151 bug it exists to catch.
+;;
+;; Three of the five sites used 1300ms against the INHERITED production default
+;; of 3000ms — 1.7s of tolerance for the whole wait. A review panel running a
+;; suite on the same box ate it and they went red against correct code. #314 was
+;; filed against one of the three; the other two are the same defect and are
+;; fixed here with it.
+;;
+;; THE FIX IS THE BUDGET, NOT THE DELAY. #314 suggested widening the gap by
+;; lowering the delay to 300ms, and a review seat caught that this silently
+;; destroys the pin: 300ms is BELOW core/standard-delay (1000) and
+;; core/medium-delay (750), so the pre-#151 shape — sleep a fixed delay, then
+;; read cached state once — finds the diff already landed and every late-diff
+;; test passes against it. Reproduced here, with a differential control:
+;;
+;;   wait-for-state! replaced by (Thread/sleep core/standard-delay) + one read
+;;     with delay 300ms   -> 105 tests, 310 assertions, 0 failures  (pin GONE)
+;;     with delay 1300ms  -> 2 failures in 2 tests                  (pin HOLDS)
+;;
+;; So the delay stays above every fixed-delay constant a regression could reach
+;; for, and ALL the tolerance comes from raising the budget instead. Injected
+;; rather than inherited, so a test never races a production constant it did not
+;; choose — and tuning core/action-timeout in production cannot re-break these
+;; tests. Tolerance, measured by adding latency inside delayed-send:
+;;
+;;   injected   1300 / inherited 3000         1300 / injected 20000
+;;   +1800ms    5 assertions FAIL in 3 tests  0 failures
+;;   +12000ms   (already red at +1800)        0 failures
+;;
+;; i.e. 1.7s of tolerance -> at least 12s, measured, at every one of the five
+;; sites. Four are bounded only by the budget (18.7s); the fifth (start-turn,
+;; which also times itself) is bounded by returned-before-the-timeout-ms at 13.7s.
+;;
+;; That fifth number was 2.7s for one round, because the bound was anchored to
+;; core/extended-timeout. A round-2 seat checked whether anything reads that
+;; constant: nothing does, in the whole tree. See returned-before-the-timeout-ms.
+(def ^:private late-diff-ms
+  "How long a mocked diff takes to land.
+
+   Lower bound is the PIN, and it is not 'one 50ms poll' — it is every
+   fixed-delay constant a regression could sleep instead of polling. Must stay
+   above core/standard-delay (1000) and core/medium-delay (750), or the
+   pre-#151 'sleep then read cached state' shape passes every late-diff test.
+   test-late-diff-constants-hold-their-invariants enforces this."
+  (+ core/standard-delay 300))
+
+(def ^:private late-diff-budget-ms
+  "action-timeout for a late-diff test. This is where ALL the tolerance comes
+   from: every millisecond between late-diff-ms and this is slack a loaded box
+   may eat before a correct run is misreported as a timeout. Only ever PAID on
+   a regression — a passing late-diff test returns at late-diff-ms — so raising
+   it makes the suite no slower."
+  20000)
+
+(def ^:private returned-before-the-timeout-ms
+  "Upper bound for the one late-diff test that also times itself.
+
+   NAMED FOR WHAT IT ACTUALLY PROVES, which is weaker than what it used to
+   claim: the wait returned BEFORE its timeout. It does not prove the wait
+   returned promptly when the diff arrived. A regression that slept a fixed 3s
+   and then read state would find the 1.3s diff already landed, print the right
+   numbers, and pass 3000 < 15000; the old 2500ms bound would have failed it.
+   That check cannot be had at this tolerance — a bound tight enough to prove
+   promptness is a bound tight enough to red against correct code on a loaded
+   box, which is #314. Proving promptness needs #314's option 1 (a deterministic
+   test, no wall-clock), and until then this assertion must not be read as
+   making that claim.
+
+   Anchored to the BUDGET, which is the only fixed delay this wait can actually
+   reach: `wait-for-state!` is called with core/action-timeout, redefined here to
+   late-diff-budget-ms, so a regression that sleeps its timeout sleeps 20000ms
+   and any bound well below that catches it. The other fixed delays a regression
+   could sleep are core/standard-delay (1000) and core/medium-delay (750), and
+   both are BELOW late-diff-ms, so they read pre-diff state and die on the
+   printed numbers instead — which is what late-diff-ms is for.
+
+   This was anchored to core/extended-timeout (5000) for one round, on the
+   reasoning that it was 'the smallest fixed-delay constant a regression could
+   use'. A round-2 seat checked and it is not a constant a regression could use
+   at all: `extended-timeout` has exactly ONE occurrence in the tree, its own
+   def in ai_core.clj:38. Nothing reads it. That anchor cost start-turn 13.7s ->
+   2.7s of tolerance — barely above the 1.7s #314 already proved insufficient —
+   to defend a shape no code can take. Tolerance that buys no sensitivity is
+   just #314 again, so the anchor moved.
+
+   Residual blind spot, accepted and documented: a regression that sleeps a
+   hard-coded value strictly between late-diff-ms and this bound prints the
+   right numbers and passes. No constant in the tree lies in that range. Closing
+   it properly needs #314's option 1 (no wall-clock dependence at all)."
+  (- late-diff-budget-ms 5000))
+
+(deftest test-late-diff-constants-hold-their-invariants
+  (testing "#314: the constants above carry their rationale in prose, and prose does not
+            fail a build. A seat found that lowering late-diff-ms below core/standard-delay
+            silently voids the #151 pin in all five late-diff tests while leaving them green,
+            so the constraint is asserted rather than described.
+
+            IF YOU ARE HERE BECAUSE THIS TEST WENT RED: do not loosen an assertion to make it
+            pass. Each one encodes a defect that was actually shipped into this file and caught
+            in review, and a constants test that has been relaxed once is noise forever. Either
+            move the constant back inside the invariant, or delete this test outright and say
+            in the commit that the invariant is no longer claimed. The usual cause of a
+            legitimate red here is a production delay constant changing: re-derive the
+            constants from it rather than lowering the margins.
+
+            What this does NOT catch: someone deleting these constants and going back to
+            literals. It catches the trap that was actually fallen into."
+    ;; A bare (> late-diff-ms core/standard-delay) accepts 1001, which brings the
+    ;; #151 defect back NONDETERMINISTICALLY: the mutant reads at 1000ms plus
+    ;; jitter and the diff lands at 1001ms, so on a loaded box it survives.
+    ;; Require the margin the docstring actually relies on (round-2 MINOR).
+    (is (>= late-diff-ms (+ core/standard-delay 300))
+        "the mocked diff must land AFTER a fixed-sleep regression reads state, with margin")
+    (is (> late-diff-ms core/medium-delay)
+        "core/medium-delay is the other fixed delay a regression could sleep")
+    (is (< returned-before-the-timeout-ms late-diff-budget-ms)
+        "the elapsed bound must still FAIL a regression that sleeps its whole timeout")
+    ;; NOT (+ late-diff-ms 1700): 1.7s is the slack that ALREADY failed in #314,
+    ;; so pinning that as the floor pins a known-insufficient value (round-2
+    ;; MAJOR). Demand an order of magnitude more.
+    (is (> returned-before-the-timeout-ms (+ late-diff-ms 10000))
+        "and must clear late-diff-ms by far more than the 1.7s of slack #314 lost")
+    (is (> late-diff-budget-ms (* 4 late-diff-ms))
+        "the budget is where tolerance comes from; it must dwarf the delay")))
+
 (def ^:private corp-last-click
   "Corp, own turn, last click just spent, nothing pending, turn not ended."
   {:corp {:click 0 :credit 5 :hand [] :hand-count 3 :hand-size {:total 5}
@@ -2046,7 +2183,8 @@
   (testing "N1: the diff lands late — describe the ENDED turn, not the pre-send one"
     (let [sent (atom [])]
       (with-mock-state (mock-client-state :side "corp" :game-state corp-last-click)
-        (with-redefs [ws/send-message! (delayed-send sent 1300 #(assoc-in % [:game-state :end-turn] true))]
+        (with-redefs [ws/send-message! (delayed-send sent late-diff-ms #(assoc-in % [:game-state :end-turn] true))
+                      core/action-timeout late-diff-budget-ms]
           (let [out (with-out-str (basic/end-turn!))]
             (is (some #(= "end-turn" (get-in % [:data :command])) @sent))
             (is (not (re-find #"has NOT ended yet" out))
@@ -2071,9 +2209,10 @@
             that is the engine's answer, and the move is end-post-discard, not 'wait'"
     (let [sent (atom [])]
       (with-mock-state (mock-client-state :side "corp" :game-state corp-last-click)
-        (with-redefs [ws/send-message! (delayed-send sent 300
+        (with-redefs [ws/send-message! (delayed-send sent late-diff-ms
                                          #(assoc-in % [:game-state :corp-post-discard]
-                                                    {:active true :requires-consent true}))]
+                                                    {:active true :requires-consent true}))
+                      core/action-timeout late-diff-budget-ms]
           (let [out (with-out-str (basic/end-turn!))]
             (is (not (re-find #"(?i)not (yet )?confirmed" out)) out)
             (is (not (re-find #"has NOT ended yet" out)) out)
@@ -2222,9 +2361,10 @@
             before :end-turn flips; reading the indicator off that state re-derives 'NOT ended — end it'"
     (let [sent (atom [])]
       (with-mock-state (mock-client-state :side "corp" :game-state corp-last-click)
-        (with-redefs [ws/send-message! (delayed-send sent 300
+        (with-redefs [ws/send-message! (delayed-send sent late-diff-ms
                                          #(update-in % [:game-state :log] conj
                                                      {:user "__system__" :text "ai-corp is ending their turn 8 with 5 [Credit] and 3 cards in HQ."}))
+                      core/action-timeout late-diff-budget-ms
                       basic/get-my-username (constantly "ai-corp")]
           (let [out (with-out-str (basic/end-turn!))]
             (is (not (re-find #"has NOT ended yet" out)) out)
@@ -2248,22 +2388,29 @@
   (testing "N2: the clicks land late — report 4, not the pre-send 0"
     (let [sent (atom [])]
       (with-mock-state (mock-client-state :side "runner" :game-state runner-owed-start)
-        (with-redefs [ws/send-message! (delayed-send sent 1300
+        (with-redefs [ws/send-message! (delayed-send sent late-diff-ms
                                          #(-> %
                                               (assoc-in [:game-state :end-turn] false)
                                               (assoc-in [:game-state :active-player] "runner")
-                                              (assoc-in [:game-state :runner :click] 4)))]
+                                              (assoc-in [:game-state :runner :click] 4)))
+                      core/action-timeout late-diff-budget-ms]
           (let [t0 (System/currentTimeMillis)
                 out (with-out-str (basic/start-turn!))
                 elapsed (- (System/currentTimeMillis) t0)]
             (is (some #(= "start-turn" (get-in % [:data :command])) @sent))
             (is (not (re-find #"0 clicks remaining" out)) out)
             (is (re-find #"4 clicks remaining" out) out)
-            ;; Pins the POLL, not just the wait: the diff lands at 1.3s and the
-            ;; timeout is 3s, so returning promptly after the diff is the
-            ;; behaviour — a fixed sleep past the diff would also print the
-            ;; right numbers, and it is what this replaces.
-            (is (< elapsed 2500) (str "must return when the state moves, not at the timeout; took " elapsed "ms"))
+            ;; Catches a wait that ran to its timeout — nothing stronger. The
+            ;; comment here used to say it "pins the POLL", and at the old
+            ;; 1300/2500/3000 numbers it nearly did; at this tolerance it does
+            ;; not. A regression sleeping a fixed 3s would find the 1.3s diff
+            ;; landed, print the right numbers and pass. That gap is deliberate
+            ;; and the alternative is worse: a bound tight enough to prove
+            ;; promptness is the bound that reds against correct code on a
+            ;; loaded box (#314). See returned-before-the-timeout-ms; proving
+            ;; promptness is #314's option 1, which is not this change.
+            (is (< elapsed returned-before-the-timeout-ms)
+                (str "must return before the timeout, not at it; took " elapsed "ms"))
             (settle!)))))))
 
 (deftest test-start-turn-unconfirmed-does-not-claim-readiness
@@ -2286,11 +2433,12 @@
   (testing "N3: the summary must carry the numbers the action PRODUCED"
     (let [sent (atom [])]
       (with-mock-state (mock-client-state :side "runner" :game-state tagged-runner)
-        (with-redefs [ws/send-message! (delayed-send sent 1300
+        (with-redefs [ws/send-message! (delayed-send sent late-diff-ms
                                          #(-> %
                                               (assoc-in [:game-state :runner :tag :base] 0)
                                               (assoc-in [:game-state :runner :credit] 8)
                                               (assoc-in [:game-state :runner :click] 1)))
+                      core/action-timeout late-diff-budget-ms
                       basic/check-auto-end-turn! (fn [& _] nil)]
           (let [out (with-out-str (basic/remove-tag!))]
             (is (re-find #"1 → 0 tags" out) out)
