@@ -75,11 +75,20 @@
   (println (format "🛑 Holding our own prompt at the %s window - not passing priority over it" window))
   (when-let [msg (:msg my-prompt)]
     (println (format "   Prompt: %s" msg)))
+  ;; #339: the fallback below names NO answer verb. The canonical note on why
+  ;; — three drafts, each refuted, and the measurements behind them — is in
+  ;; ai-run-corp-handlers/handle-paid-ability-window. Kept in ONE place on
+  ;; purpose: duplicated prose drifts, which is the failure mode this issue is
+  ;; about. (An earlier version of this sentence counted the surfaces that cite
+  ;; it and got the count wrong — the fourth such slip in this change. No
+  ;; counts in prose.)
   (println (if (= :card-title (prompts/value-prompt-kind my-prompt))
              "   → choose-value \"<card title>\", then continue"
              (if (prompts/value-prompt-kind my-prompt)
                "   → choose-value <number>, then continue"
-               "   → answer it (e.g. `choose-value`/`choose-card`), then continue")))
+               ;; The two value-kind arms above DISCRIMINATE and are right.
+               ;; Only this fallback is changed.
+               "   → answer it — run 'prompt' for its choices — then continue")))
   {:status :decision-required
    :wake-reason :blocking-prompt-at-run-window
    :action :awaiting-own-prompt

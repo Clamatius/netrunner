@@ -37,9 +37,12 @@
             [clojure.set]
             [clojure.string :as str]
             [ai-basic-actions]
+            [ai-card-actions]
             [ai-core]
             [ai-display]
             [ai-prompts]
+            [ai-run-corp-handlers]
+            [ai-run-pass]
             [ai-state :as state]
             [ai-websocket-client-v2]
             [check-ai-sweep :as sweep]
@@ -359,10 +362,6 @@
    ["ai_display.clj" "use-ability" :placeholder "      • Break it with an icebreaker — `abilities \"<breaker>\"` then `use-ability \"<breaker>\" <n>`; that path does not depend on the phase."]
    ["ai_prompts.clj" "choose" :bare "❌ This prompt has no numbered choices — 'choose' does not apply here.%s"]
    ["ai_prompts.clj" "multi-choose" :placeholder "(e.g. discard down to N) use `multi-choose <i> <j> …` "]
-   ["ai_run_corp_handlers.clj" "choose-card" :bare "   → answer it (e.g. `choose-value`/`choose-card`), then continue"]
-   ["ai_run_corp_handlers.clj" "choose-value" :bare "   → answer it (e.g. `choose-value`/`choose-card`), then continue"]
-   ["ai_run_pass.clj" "choose-card" :bare "   → answer it (e.g. `choose-value`/`choose-card`), then continue"]
-   ["ai_run_pass.clj" "choose-value" :bare "   → answer it (e.g. `choose-value`/`choose-card`), then continue"]
    ["ai_run_runner_handlers.clj" "abilities" :placeholder "              (run 'abilities \"<breaker>\"' to see options)"]
    ["ai_runs.clj" "choose-card" :placeholder "   → Use 'choose-card <index>' to select"]
    ["ai_runs.clj" "run" :placeholder "Start a run with `run <server>`."]))
@@ -379,7 +378,6 @@
            (str "pinned mentions are gone from the tree. If that was the point "
                 "(a fix), delete them from expected-advice-mentions. "
                 (pr-str (clojure.set/difference expected-advice-mentions actual)))))))
-
 ;; ============================================================================
 ;; 3. What the surfaces actually PRINT, driven
 ;; ============================================================================
@@ -393,6 +391,132 @@
 (def ^:private a-board {:corp {:credit 5} :runner {:credit 5}})
 
 (defn- printed [f & args] (with-out-str (apply f args)))
+
+
+(deftest the-run-window-and-install-surfaces-name-no-answer-verb
+  ;; #339. These five surfaces each named an answer verb for a prompt whose type
+  ;; the call site had not checked. #339's audit said the auto-end arm was "the
+  ;; only one"; it was framed on SINGLE-verb advisories, so the two-verb ones
+  ;; were outside it. Two more (`ai_card_actions`) were then missed again by an
+  ;; enumeration built from section 2's QUOTED inventory, and found by review
+  ;; seats grepping the source — including the manual twin of a surface this
+  ;; change had just fixed.
+  ;;
+  ;; Why none of them names a verb now, rather than naming the right one: the
+  ;; split is at least three-way (select -> choose-card / choose-value by label;
+  ;; non-select numbered -> choose <N> or choose-value by value; value-kind ->
+  ;; choose-value <number>), `state/select-prompt-type?` is a two-way test, and a
+  ;; round-2 seat drove a select with one UUID-backed Done where `choose 0` AND
+  ;; `choose-card 0` are both refused. Listing all three verbs is still a claim
+  ;; that one of them fits, and that claim was false. Pinned WHOLE by equality,
+  ;; because a token probe cannot see a false promise (#323 round 2).
+  (let [numbered {:prompt-type "other"
+                  :msg "Pick one"
+                  ;; :uuid on each choice, because a round-2 seat found the
+                  ;; earlier fixture carried :value alone — `choose-option! 0`
+                  ;; answered "Invalid choice index: 0" against the very option
+                  ;; the surface advertised, so every wording assertion passed
+                  ;; over a prompt that could not be answered at all.
+                  :choices [{:value "A" :uuid "u-a"} {:value "B" :uuid "u-b"}]}
+        answer-verbs #"choose-card|choose-value|choose <N>"]
+    ;; Preconditions: this really is the unchecked family, and really is
+    ;; answerable. Without these the assertions below can pass vacuously.
+    (is (not (state/select-prompt-type? (:prompt-type numbered))))
+    (is (nil? (ai-prompts/value-prompt-kind numbered))
+        "fixture became a value prompt, which ai_run_pass branches on separately")
+    (is (every? :uuid (:choices numbered)) "fixture options must be answerable")
+
+    (testing "ai_run_pass/surface-blocking-prompt's fallback arm"
+      (is (= (str "🛑 Holding our own prompt at the approach-ice window"
+                  " - not passing priority over it\n"
+                  "   Prompt: Pick one\n"
+                  "   → answer it — run 'prompt' for its choices — then continue\n")
+             (printed ai-run-pass/surface-blocking-prompt numbered "approach-ice"))))
+
+    (testing "and its two value-kind arms are untouched — they DO discriminate"
+      ;; BOTH arms, because an advisor pass caught this label promising two and
+      ;; driving only the card-title one.
+      (let [card-title {:prompt-type "other" :msg "Name a card"
+                        :choices {:card-title true}}
+            numeric {:prompt-type "other" :msg "How many?"
+                     :choices {:number 3}}]
+        (is (= :card-title (ai-prompts/value-prompt-kind card-title)))
+        (is (= :number (ai-prompts/value-prompt-kind numeric)))
+        ;; The card-title arm keeps its INNER quotes, which is the point of J3:
+        ;; send_command's choose-value arm reads ONE positional argument, so a
+        ;; multi-word title must arrive quoted.
+        (is (re-find #"choose-value \"<card title>\""
+                     (printed ai-run-pass/surface-blocking-prompt card-title "approach-ice")))
+        ;; The numeric arm needs none: a number carries no spaces.
+        (is (re-find #"choose-value <number>"
+                     (printed ai-run-pass/surface-blocking-prompt numeric "approach-ice")))))
+
+    (testing "ai_run_corp_handlers/handle-paid-ability-window — and it KEEPS its continue"
+      (is (state/engine-blocking-prompt? numbered)
+          "fixture no longer reaches the own-prompt arm")
+      (let [out (printed ai-run-corp-handlers/handle-paid-ability-window
+                         {:side "Corp" :run-phase "approach-ice" :my-prompt numbered
+                          :state {:game-state {:run {:no-action "Corp"}}}})]
+        (is (= (str "🛑 We passed the approach-ice window,"
+                    " but we are holding our own prompt\n"
+                    "   Prompt: Pick one\n"
+                    "   → answer it — run 'prompt' for its choices — then continue\n")
+               out)
+            out)
+        ;; An earlier draft REMOVED this tail, reasoning that a continue here
+        ;; advances the window past the opponent. A seat refuted it: the CLI
+        ;; continue is suppressed by pass-priority!'s already-passed check
+        ;; (:continue-suppressed-already-passed) and never reaches the engine.
+        ;; Asserted so the unnecessary removal cannot come back.
+        (is (re-find #"then continue" out)
+            (str "the resume instruction must stay: " out))))
+
+    (testing "ai_run_corp_handlers/fire-unbroken-strategy-result (automated fire)"
+      (is (= ["⏸️  A subroutine on Palisade opened a prompt the Corp must resolve: Pick one"
+              "   Resolve it — run 'prompt' for its choices — then continue the run."]
+             (:lines (ai-run-corp-handlers/fire-unbroken-strategy-result
+                      "Palisade" 1 "enc-1" numbered)))))
+
+    (testing "ai_card_actions/fire-subs-report — the MANUAL twin (round-2 MAJOR)"
+      (let [lines (:lines (ai-card-actions/fire-subs-report "Palisade" 0 1 [] numbered))]
+        (is (= ["⏸️  A subroutine needs input before the rest can fire: Pick one"
+                "   Resolve it — run 'prompt' for its choices — then firing continues."]
+               (vec (take-last 2 lines)))
+            (pr-str lines))))
+
+    (testing "ai_card_actions/handle-install-waiting! — the verb list is DELETED, not corrected"
+      ;; Its cond never consults value-prompt-kind, so naming exact verbs was a
+      ;; prediction and wrong on {:choices {:number 3}}. show-pending-prompt!
+      ;; runs below for this state and prints the real instruction.
+      (let [prompt (assoc numbered :eid "e-1")]
+        (helpers/with-mock-state {:side "corp"
+                                  :game-state {:corp {:prompt-state prompt}}}
+          (let [out (printed (var-get #'ai-card-actions/handle-install-waiting!)
+                             "Hedge Fund" "Server 1" prompt)]
+            (is (re-find #"waiting for you to answer a prompt" out)
+                (str "fixture no longer reaches the normalized-server arm: " out))
+            (is (not (re-find #"run 'prompt', then choose" out))
+                (str "the duplicated verb list is back: " out))))))
+
+    (testing "and NONE of the five names an answer verb"
+      ;; One absence sweep over all five, so a verb creeping back into any of
+      ;; them fails here even if its own equality case was updated to match.
+      (doseq [[label out]
+              [["surface-blocking-prompt"
+                (printed ai-run-pass/surface-blocking-prompt numbered "approach-ice")]
+               ["handle-paid-ability-window"
+                (printed ai-run-corp-handlers/handle-paid-ability-window
+                         {:side "Corp" :run-phase "approach-ice" :my-prompt numbered
+                          :state {:game-state {:run {:no-action "Corp"}}}})]
+               ["fire-unbroken-strategy-result"
+                (str/join "\n" (:lines (ai-run-corp-handlers/fire-unbroken-strategy-result
+                                        "Palisade" 1 "enc-1" numbered)))]
+               ["fire-subs-report"
+                (str/join "\n" (:lines (ai-card-actions/fire-subs-report
+                                        "Palisade" 0 1 [] numbered)))]]]
+        (is (not (re-find answer-verbs out))
+            (str label " names an answer verb for an unchecked prompt type: " out))))))
+
 
 (deftest the-ambiguous-states-name-no-resync-at-all
   ;; THE REGRESSION TEST FOR THE ROUND-1 MAJOR (F9/F14), reproduced before it
