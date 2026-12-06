@@ -150,8 +150,14 @@
           die-roll "A is ending x turn 1 rolls a 6 sided die and rolls a 4."]
       (is (nil? (core/turn-log-author die-roll usernames :end)))
       (is (nil? (core/turn-log-author die-roll usernames :start)))
-      (testing "and the seat that could not end its turn is no longer told it already had"
-        (is (empty? (core/find-end-turn-indices [{:text die-roll}] "A" usernames)))))))
+      ;; The Runner's own guard (already-ended-this-turn?) is (= "A" author), which the
+      ;; two nil assertions above already pin. This scan is the OTHER seat's view:
+      ;; excluding its own name, the Corp would count the die roll as the Runner
+      ;; ending its turn. (Excluding "A" here, as an earlier draft did, filters the
+      ;; stolen boundary out under the old regex too, so it pinned nothing - queue
+      ;; review 2026-12-06, F7.)
+      (testing "and the Corp's opponent-boundary scan does not see the Runner end its turn"
+        (is (empty? (core/find-end-turn-indices [{:text die-roll}] "A is ending x turn 1" usernames)))))))
 
 (deftest test-turn-log-author-rejects-a-non-pronoun-token-in-the-possessive-slot
   (testing "the general property behind #235: the slot is a closed set, so an arbitrary

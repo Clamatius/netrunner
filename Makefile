@@ -151,14 +151,24 @@ test:
 # because only one of the two routes needs the escaping. Either way T is
 # something you type: it is not a trust boundary.
 #
+# Whitespace is refused before lein runs: lein READS the :only selector and
+# keeps only its first form, so `T='ns/real-test typo'` ran ns/real-test and
+# went green for a selector nobody named (queue review 2026-12-06, F1). A
+# Clojure symbol cannot contain whitespace, so nothing legitimate is refused,
+# and with the refusal in place "$$T" can no longer word-split at the lein call.
+#
 # Guarded by dev/test/make_test_one_test.sh.
 test-one:
 	@if [ -z "$$T" ]; then \
 	  echo "usage: make test-one T=<namespace>/<test-name>"; \
-	  echo "   eg: make test-one T=ai-basic-actions-test/test-end-turn-waits-for-the-engine"; \
+	  echo "   eg: make test-one T=ai-basic-actions-test/test-end-turn-waits-for-the-engine-before-describing-the-board"; \
 	  exit 2; \
 	fi
 	@case "$$T" in \
+	  *[[:space:]]*) \
+	     echo "error: T must be ONE <namespace>/<test-name>, with no whitespace."; \
+	     echo "       lein keeps only the part before the first space, so a green would not be the test you named."; \
+	     exit 2 ;; \
 	  */*) ;; \
 	  *) echo "error: T must be <namespace>/<test-name>"; \
 	     printf '%s\n' "       got: $$T"; \

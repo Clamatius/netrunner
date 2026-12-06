@@ -276,6 +276,24 @@ run_command corp change 'Credit' 5
 [[ "$code" -ne 0 ]] && code=nonzero
 check 'uppercase-change-key-refuses' "$code" 'nonzero'
 check 'uppercase-change-key-sends-nothing' "$actions" ''
+# The refusal names the key it refused, as typed. error() is `echo -e`, so a
+# backslash escape in the key would otherwise arrive as a live control byte
+# (#282's class): `\033[31m` must reach the seat as those seven characters.
+run_command corp change 'Credit' 5
+case "$(cat "$TMP/output")" in
+    *'(got: Credit)'*) check 'change-key-refusal-names-the-key' 'named' 'named' ;;
+    *) check 'change-key-refusal-names-the-key' "$(cat "$TMP/output")" '...(got: Credit)...' ;;
+esac
+run_command corp change 'bad\033[31mkey' 5
+if LC_ALL=C grep -q $'\033\\[31m' "$TMP/output"; then
+    check 'change-key-refusal-expands-no-escape' 'a live ESC[31m reached the output' 'no control bytes'
+else
+    check 'change-key-refusal-expands-no-escape' 'no control bytes' 'no control bytes'
+fi
+case "$(cat "$TMP/output")" in
+    *'(got: bad\033[31mkey)'*) check 'change-key-refusal-shows-backslashes-literally' 'literal' 'literal' ;;
+    *) check 'change-key-refusal-shows-backslashes-literally' "$(cat "$TMP/output")" '...(got: bad\033[31mkey)...' ;;
+esac
 # And the gate refuses nothing the engine accepts. Authority:
 # game.core.change-vals/change - its named keys plus the player properties its
 # else-branch takes (credit, click), every one a lowercase kebab name.

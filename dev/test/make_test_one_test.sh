@@ -3,7 +3,7 @@
 #
 # THE BUG. When a dev/test test fails, lein's reporter prints a rerun hint:
 #
-#     lein test :only ai-basic-actions-test/test-end-turn-waits-for-the-engine
+#     lein test :only ai-basic-actions-test/test-end-turn-waits-for-the-engine-before-describing-the-board
 #
 # That printed command runs 0 tests and exits 0, for every namespace under
 # dev/test. `lein test :only ns/var` passes ns/var to the :only SELECTOR, not as
@@ -121,8 +121,8 @@ $OUT" ;;
 }
 
 # --- case 1: the argv puts the NAMESPACE FIRST (the #316 fix itself) ---------
-run_target "Ran 1 tests containing 3 assertions." 0 test-one T=ai-basic-actions-test/test-end-turn-waits-for-the-engine
-expected="test|ai-basic-actions-test|:only|ai-basic-actions-test/test-end-turn-waits-for-the-engine|"
+run_target "Ran 1 tests containing 3 assertions." 0 test-one T=ai-basic-actions-test/test-end-turn-waits-for-the-engine-before-describing-the-board
+expected="test|ai-basic-actions-test|:only|ai-basic-actions-test/test-end-turn-waits-for-the-engine-before-describing-the-board|"
 if [ "$ARGV" = "$expected" ]; then
   ok "argv names the namespace before :only"
 else
@@ -197,6 +197,17 @@ refuses_for_our_reason "a T with no /test-name is refused" "usage:"
 [ -z "$ARGV" ] && ok "a bare-namespace T never reaches lein" \
   || nope "a bare-namespace T never reaches lein" "lein saw: $ARGV"
 
+# --- case 7b: whitespace is refused, not half-run (queue review 2026-12-06 F1)
+# lein reads the :only selector and keeps its first form, so before the gate
+# this ran the real test before the space and went GREEN for a selector nobody
+# named. The stub would report success, so a pass here can only be the gate.
+run_target "Ran 1 tests containing 1 assertions." 0 test-one 'T=ai-basic-actions-test/test-x accidental-suffix'
+refuses_for_our_reason "a T with a trailing word is refused" "with no whitespace"
+[ -z "$ARGV" ] && ok "a whitespace T never reaches lein" \
+  || nope "a whitespace T never reaches lein" "lein saw: $ARGV"
+run_target "Ran 1 tests containing 1 assertions." 0 test-one "T=ai-basic-actions-test/test-x$(printf '\t')tab"
+refuses_for_our_reason "a T with a tab is refused" "with no whitespace"
+
 # --- case 8: a SHELL-metacharacter T cannot break out of the recipe ----------
 # Author finding, r1 I9. Against the first draft, which pasted $(T) into the
 # recipe text, the payload below RAN — out of the recipe's own "got: ..." error
@@ -215,16 +226,15 @@ if [ ! -e "$PAYLOAD_MARK" ]; then
 else
   nope "a quote-bearing T does not execute" "$PAYLOAD_MARK was created — the value escaped the recipe"
 fi
-refuses_for_our_reason "a quote-bearing T still fails closed" "Nothing was verified"
-# Boundaries, not just bytes: the stub records one argument per | field, so an
-# unquoted "$T" in the recipe splits this payload into extra fields and is seen.
-if [ "$ARGV" = "test|ai-x-test|:only|ai-x-test/a\";touch $PAYLOAD_MARK;echo \"|" ]; then
-  ok "the quote-bearing T reached lein as ONE argument, verbatim"
-else
-  nope "the quote-bearing T reached lein as ONE argument, verbatim" \
-       "expected 4 fields with the payload intact as the 4th
-got: $ARGV"
-fi
+# This payload contains a space, so since the whitespace gate (queue review
+# 2026-12-06, F1) it is refused BEFORE lein runs. What case 8 was written for -
+# the value must not execute out of the recipe - is checked above and still
+# holds at the refusal site. The earlier one-argument check on lein's argv
+# guarded word-splitting of "$T" at the lein call; the gate makes that
+# impossible by construction (a T that reaches lein has no whitespace).
+refuses_for_our_reason "a quote-bearing T still fails closed" "with no whitespace"
+[ -z "$ARGV" ] && ok "a quote-bearing T never reaches lein" \
+  || nope "a quote-bearing T never reaches lein" "lein saw: $ARGV"
 
 run_target "Ran 1 tests containing 1 assertions." 0 test-one 'T=ai-x-test/can-score?-test'
 if [ "$RC" -eq 0 ] && [ "$ARGV" = "test|ai-x-test|:only|ai-x-test/can-score?-test|" ]; then

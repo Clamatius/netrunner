@@ -205,7 +205,7 @@ assert_contains "help no-such-command" "$nope" "help --dev"
 # assertion pins the sentence's absence, NOT the fact that makes it false. A
 # future arm added without a help entry would make the sentence true again and
 # this assertion wrong. Closing that needs the census — see the block further
-# down on why three attempts at one were removed, and the follow-up issue.
+# down on why three attempts at one were removed, and the follow-up issue, #306.
 if grep -qiE 'no entry yet|some (dispatcher )?commands (have|lack)' <<<"$nope"; then
     fail "the miss message claims some dispatcher commands have no entry; that set was measured empty when concede got its entry"
 else
@@ -284,7 +284,7 @@ assert_contains "help concede" "$cc" "--force"
 # The first draft said the log records '<side> concedes'. It does not: system-msg
 # is `(str username " " text ".")` (src/clj/game/core/say.clj:94-95), so the line
 # carries the USERNAME and a trailing period — `ai-corp` by default
-# (dev/start-ai-client-repl.sh:35). A review seat caught it against source.
+# (dev/start-ai-client-repl.sh, its AI_USERNAME default). A review seat caught it against source.
 # This matters downstream: dev/orchestrator/extract-results.sh greps for
 # 'corp concedes', which matches only because the default username ends in the
 # side word. Ban the wrong claim and require the right one, so a prose "tidy-up"
@@ -307,7 +307,7 @@ assert_entry help
 assert_contains "full help" "$full" "Your side's commands"
 
 echo
-echo "Dispatcher census (#280): NOT built here — see the follow-up issue"
+echo "Dispatcher census (#280): NOT built here — see #306"
 # This is where a census of "every dispatcher arm has a help entry" belongs, and
 # #280 asked for one. Three attempts at it were REMOVED rather than patched a
 # third time, and the reason is worth leaving in place so the next person does

@@ -24,7 +24,7 @@
 # first time round: it is (str username " " text ".") (say.clj:94-95), so the
 # log line is "<username> concedes." — the USERNAME and a trailing period, not
 # the side. AI_USERNAME defaults to "ai-$CLIENT_NAME"
-# (dev/start-ai-client-repl.sh:35), which is the only reason
+# (dev/start-ai-client-repl.sh, its AI_USERNAME default), which is the only reason
 # dev/orchestrator/extract-results.sh's grep for "corp concedes" matches.
 #
 # The gate must sit BEFORE ensure_connection, so a refusal sends nothing at all
@@ -49,7 +49,7 @@ export SEND_COMMAND_LOG="$TMP/commands.log"
 # A stub eval backend that records every call. "Nothing was sent" is asserted as
 # "this file stayed empty", so the stub must record BEFORE answering.
 # The form being sent does NOT arrive in argv: send_command writes it to a temp
-# file and calls the backend as `--stdin <side> <port> < file` (send_command:1107),
+# file and calls the backend as `--stdin <side> <port> < file` (execute() in send_command),
 # so a stub that records only "$*" sees the word `--stdin` and never the concede.
 # The first draft of this test did exactly that, and its positive control failed
 # for that reason rather than for the behaviour. Read stdin when, and only when,
@@ -102,6 +102,15 @@ if [[ "$OUT" != *"Nothing was sent"* ]]; then
     fail "no-flag-says-nothing-sent" "the refusal does not state that nothing was sent. Output: $OUT"
 else
     ok "no-flag-says-nothing-sent"
+fi
+
+# The retry it suggests has to run from where seats run commands: the repo root,
+# as `./dev/send_command <side> ...` (dev/seats/template-*.md). A bare
+# `./send_command` there exits 127 (queue review 2026-12-06, F13).
+if [[ "$OUT" != *"./dev/send_command corp concede --force"* ]]; then
+    fail "no-flag-retry-runs-from-repo-root" "the suggested retry is not './dev/send_command corp concede --force'. Output: $OUT"
+else
+    ok "no-flag-retry-runs-from-repo-root"
 fi
 
 echo "--- a near-miss flag is refused, not read as --force ---"
