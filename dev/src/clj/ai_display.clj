@@ -729,7 +729,15 @@
             ;; it). Hand size is public info, served as :hand-count.
             (let [hand-count (get-in gs [:runner :hand-count]
                                      (count (get-in gs [:runner :hand] [])))
-                  max-hand-size (get-in gs [:runner :hand-size-modification] 5)
+                  ;; #345: the engine sends :hand-size {:base :total} (the
+                  ;; HandSize record, game/core/player.clj:61), on the
+                  ;; serializer whitelist at game/core/diffs.clj:291. :total is
+                  ;; the MODIFIED limit. The key read here before was one the
+                  ;; engine never sends, so the limit was always the literal 5
+                  ;; and every modifier was ignored in both directions. Same
+                  ;; read as end-turn! (ai_basic_actions.clj:1552) and as the
+                  ;; discard path below.
+                  max-hand-size (get-in gs [:runner :hand-size :total] 5)
                   tags (get-in gs [:runner :tag :base] 0)]
               (println "Hand:" hand-count "cards")
               (when (pos? tags)
@@ -768,7 +776,9 @@
             (println "Credits:" (state/corp-credits))
             (print-clicks-line "corp" (get-in gs [:corp :click]))
             (let [hand-count (state/corp-hand-count)
-                  max-hand-size (get-in gs [:corp :hand-size-modification] 5)]
+                  ;; #345, as in the RUNNER section above: :hand-size :total
+                  ;; is the modified limit the engine actually sends.
+                  max-hand-size (get-in gs [:corp :hand-size :total] 5)]
               (println "Hand:" hand-count "cards")
               (when (and (= "corp" my-side) (> hand-count max-hand-size))
                 (println "⚠️  Over hand size! Discard to" max-hand-size "at end of turn")))

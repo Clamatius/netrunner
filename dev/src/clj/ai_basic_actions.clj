@@ -2323,6 +2323,68 @@
                   (core/with-cursor {:status :error :reason :unconfirmed :tags-before tags}))))))))
     (core/with-cursor {:status :error :reason "Failed to start turn"})))
 
+(defn concede!
+  "Forfeit the game: the opponent is awarded the win with reason \"Concede\"
+   (game/core/winning.clj:67-72). Irreversible from one seat — the engine's only
+   reversal is the chat command /clear-win, which fires only when BOTH sides
+   have sent it (commands.clj:508, winning.clj:78).
+
+   Returns {:status :success} when the ENGINE confirmed it, and
+   {:status :error :reason :no-game|:unconfirmed} otherwise.
+
+   #346: this used to be an inline form in send_command that sent the action and
+   printed \"Conceded game\" unconditionally. With no active game the gameid is
+   nil, nothing was conceded, and the seat was told it had forfeited, exit 0.
+   ensure_connection cannot close that hole: sync-verdict! answers :synced with
+   no :gameid on purpose, because a client before its first join must still be
+   able to run create-game/join.
+
+   The confirmation witness is the engine's own :winner — the field
+   game-over-status reads (ai_display.clj:496). Deliberately NOT \"a new log
+   line\": any opponent action adds one, so log movement is satisfied by events
+   that are not this concede. Same confirm-then-claim shape as remove-tag!
+   above, on the same core/action-timeout budget (action verification is exactly
+   what this is)."
+  []
+  (let [client-state @state/client-state
+        gameid (:gameid client-state)]
+    (if (nil? gameid)
+      (do
+        (println "⛔ Refusing concede: no active game — there is nothing to concede. Nothing was sent.")
+        ;; The second half carries the PLACEHOLDERS, not a bare command name:
+        ;; a client with no :gameid is exactly the client that cannot know one,
+        ;; so a bare 'join' here is a usage error as printed — #323's rule, and
+        ;; ai_advice_dispatchable_test's hard rule caught the first draft of this
+        ;; line for it. Same wording as ai_display.clj's boardless recovery.
+        (println "   'status' says whether this seat holds a game; 'list-lobbies' then 'join <game-id> <side>' gets it into one.")
+        (core/with-cursor {:status :error :reason :no-game}))
+      (let [deadline (+ (System/currentTimeMillis) core/action-timeout)]
+        (ws/send-message! :game/action
+                          {:gameid (if (string? gameid)
+                                     (java.util.UUID/fromString gameid)
+                                     gameid)
+                           :command "concede"
+                           :args nil})
+        (if (loop []
+              (cond
+                (get-in @state/client-state [:game-state :winner]) true
+                (< (System/currentTimeMillis) deadline)
+                (do (Thread/sleep core/polling-delay) (recur))
+                :else false))
+          (let [gs (:game-state @state/client-state)
+                winner (:winner gs)]
+            (println (str "🏳️  Conceded game — the engine awarded the win to "
+                          (if winner (name winner) "the opponent")
+                          (when-let [u (:winning-user gs)] (str " (" u ")"))
+                          "."))
+            (core/with-cursor {:status :success :winner winner}))
+          (do
+            (println (format "⏳ concede sent, but the engine has not confirmed it (no winner after %ds)."
+                             (quot core/action-timeout 1000)))
+            (println "   It may still land. Check 'game-over-status' before re-sending — a second concede")
+            (println "   is harmless once the game is decided, but this seat cannot tell you it is.")
+            (core/with-cursor {:status :error :reason :unconfirmed})))))))
+
 (defn purge-viruses!
   "Corp action: Spend 3 clicks to purge all virus counters.
    Returns {:status :success} or {:status :error :reason ...}"

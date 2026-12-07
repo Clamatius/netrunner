@@ -343,6 +343,7 @@
    ["ai_basic_actions.clj" "choose" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'"]
    ["ai_basic_actions.clj" "choose-card" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'"]
    ["ai_basic_actions.clj" "choose-value" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'"]
+   ["ai_basic_actions.clj" "join" :placeholder "   'status' says whether this seat holds a game; 'list-lobbies' then 'join <game-id> <side>' gets it into one."]
    ["ai_core.clj" "choose-card" :bare " — that is the real index to pass to `choose-card`,"]
    ["ai_core.clj" "fire-subs" :placeholder "       Corp at an ICE encounter: `fire-subs <ice>` to fire unbroken subs, then `continue`)."]
    ["ai_core.clj" "resync" :bare "   → The one automatic `resync` has already been tried for this encounter. `board` and `log`:"]

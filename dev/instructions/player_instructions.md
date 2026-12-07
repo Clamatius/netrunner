@@ -131,13 +131,13 @@ When waiting for opponent actions, use the cursor to avoid race conditions:
 
 ```bash
 # Get current state cursor BEFORE your action
-CURSOR=$(./send_command runner get-cursor)
+CURSOR=$(./dev/send_command runner get-cursor)
 
 # Take your action (smart-end-turn handles discard-to-hand-size; end-turn needs --force if clicks remain)
-./send_command runner smart-end-turn
+./dev/send_command runner smart-end-turn
 
 # Wait for state to advance past that point
-./send_command runner wait --since $CURSOR
+./dev/send_command runner wait --since $CURSOR
 ```
 
 The `--since` flag makes `wait` return immediately if the game state already advanced past that cursor (e.g., the opponent already acted). Without it, you might wait full timeout for something that just happened.
@@ -182,19 +182,19 @@ UUIDs from `list-lobbies`. Example: `1806d5c9-f540-4158-ab66-8182433dcf10`
 
 ### Error Recovery
 ```bash
-./send_command <side> connect       # Reconnect WebSocket
-./send_command <side> resync <game-id>   # Rejoin game in progress
+./dev/send_command <side> connect       # Reconnect WebSocket
+./dev/send_command <side> resync <game-id>   # Rejoin game in progress
 ```
 Both are required
 
 ### Debug Mode
 ```bash
-AI_DEBUG_LEVEL=true ./send_command runner status
+AI_DEBUG_LEVEL=true ./dev/send_command runner status
 ```
 Shows internal WebSocket messages for debugging.
 
 ### If confused on what to plan
 ```bash
-./send_command <side> dashboard-compact
+./dev/send_command <side> dashboard-compact
 ```
 Shows the default plan for the heuristic-based player.

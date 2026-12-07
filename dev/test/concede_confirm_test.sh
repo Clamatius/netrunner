@@ -55,6 +55,12 @@ export SEND_COMMAND_LOG="$TMP/commands.log"
 # for that reason rather than for the behaviour. Read stdin when, and only when,
 # `--stdin` was passed — reading unconditionally would block on the arms that
 # pass the form in argv.
+# #346: the stub must also be able to play the ENGINE's answer, because the
+# concede arm no longer assumes one. It asks ai-basic-actions/concede! for a
+# verdict and gates on the token that comes back, the same shape
+# ensure_connection uses for SYNC-VERDICT. STUB_VERDICT is what this stand-in
+# engine reports; "none" answers without a token at all, which is what a
+# backend hiccup or a stale REPL looks like.
 STUB="$TMP/stub-eval.sh"
 cat > "$STUB" <<'EOF'
 #!/usr/bin/env bash
@@ -64,7 +70,14 @@ for a in "$@"; do
 STDIN: $(cat)"; break; fi
 done
 echo "$line" >> "$STUB_CALLS"
-echo '"ok"'
+if [[ "$*" == *"concede!"* ]]; then
+    case "${STUB_VERDICT:-success}" in
+        none) echo '"something else entirely"' ;;
+        *)    echo "\"CONCEDE-VERDICT ${STUB_VERDICT:-success}\"" ;;
+    esac
+else
+    echo '"ok"'
+fi
 EOF
 chmod +x "$STUB"
 export STUB_CALLS="$TMP/calls"
@@ -75,7 +88,8 @@ fail() { echo "FAIL [$1]: $2"; fails=$((fails+1)); }
 
 run() {  # args...
     : > "$STUB_CALLS"
-    OUT=$(AI_EVAL="$STUB" NR_NO_AUTO_PROMPT=1 "$SEND_CMD" "$@" 2>&1) && CODE=0 || CODE=$?
+    OUT=$(AI_EVAL="$STUB" NR_NO_AUTO_PROMPT=1 STUB_VERDICT="${STUB_VERDICT:-success}" \
+          "$SEND_CMD" "$@" 2>&1) && CODE=0 || CODE=$?
     CALLS=$(cat "$STUB_CALLS")
 }
 
@@ -184,6 +198,46 @@ elif [[ "$CALLS" != *'concede'* ]]; then
     fail "force-sends" "the eval call does not mention concede: '$CALLS'"
 else
     ok "force-sends"
+fi
+
+echo "--- #346: a concede the engine did not make is NOT reported as made ---"
+# The arm used to send {:gameid (:gameid @client-state) :command "concede"} and
+# print "Conceded game" unconditionally, exit 0. With no active game that gameid
+# is nil, so the seat was told it had forfeited a game it was not in.
+# ensure_connection cannot catch it: sync-verdict! answers :synced when there is
+# no :gameid on purpose (a client before its first join must still be able to
+# create-game/join). Michael's #322 rule: exit non-zero when the action
+# demonstrably did not happen.
+#
+# Three outcomes, and only one of them is a concede. Each is driven through the
+# verdict the stand-in engine reports, so a shell arm that hard-codes success
+# fails all three regardless of what the Clojure side does.
+for verdict in no-game unconfirmed; do
+    STUB_VERDICT="$verdict" run corp concede --force
+    unset STUB_VERDICT
+    if [[ "$CODE" -eq 0 ]]; then
+        fail "verdict:$verdict" "exited 0 on a '$verdict' verdict — a concede that did not happen was reported as done. Output: $OUT"
+    elif [[ "$OUT" == *"Conceded game"* ]]; then
+        fail "verdict:$verdict" "claimed 'Conceded game' on a '$verdict' verdict. Output: $OUT"
+    else
+        ok "verdict:$verdict"
+    fi
+done
+
+# An ABSENT token is its own case: the backend answered something that carries no
+# verdict (a stale REPL, a hiccup), so this seat cannot tell whether the concede
+# landed. It must not fall through to success, and it must say which of the two
+# it is: unknown, not refused.
+STUB_VERDICT=none run corp concede --force
+unset STUB_VERDICT
+if [[ "$CODE" -eq 0 ]]; then
+    fail "verdict:absent" "exited 0 with no verdict token at all. Output: $OUT"
+elif [[ "$OUT" == *"Conceded game"* ]]; then
+    fail "verdict:absent" "claimed 'Conceded game' with no verdict token. Output: $OUT"
+elif [[ "$OUT" != *"could not confirm"* ]]; then
+    fail "verdict:absent" "does not say the concede could not be confirmed. Output: $OUT"
+else
+    ok "verdict:absent"
 fi
 
 echo "--- the sideless form is still refused (#279), flag or no flag ---"

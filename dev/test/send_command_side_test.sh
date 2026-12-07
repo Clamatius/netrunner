@@ -63,7 +63,13 @@ for args in "${refused_cases[@]}"; do
         fail "refused:$args" "exited 0. Output: $OUT"
     elif [[ "$OUT" != *"no side given: '$first' is not runner or corp. Nothing was sent."* ]]; then
         fail "refused:$args" "the refusal did not name '$first'. Output: $OUT"
-    elif [[ "$OUT" != *"./send_command <runner|corp> <command> [args...]"* ]]; then
+    # #347: this assertion PINNED the broken spelling. It required the hint to
+    # read `./send_command <runner|corp> ...`, which from the repo root — where
+    # every seat brief in dev/seats/ stands — exits 127. The guard that now
+    # forbids that spelling anywhere seat-facing is
+    # dev/test/seat_command_spelling_test.sh; this line is updated rather than
+    # dropped, because "the hint gives a usage shape" is still worth pinning.
+    elif [[ "$OUT" != *"./dev/send_command <runner|corp> <command> [args...]"* ]]; then
         fail "refused:$args" "the hint did not give the usage shape. Output: $OUT"
     elif [[ -n "$CALLS" || -n "$LOGGED" || -n "$HEARTBEATS" ]]; then
         fail "refused:$args" "a refused command left a trace: eval='$CALLS' log='$LOGGED' heartbeats='$HEARTBEATS'"
