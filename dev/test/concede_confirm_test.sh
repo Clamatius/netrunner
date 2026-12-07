@@ -212,13 +212,25 @@ echo "--- #346: a concede the engine did not make is NOT reported as made ---"
 # Three outcomes, and only one of them is a concede. Each is driven through the
 # verdict the stand-in engine reports, so a shell arm that hard-codes success
 # fails all three regardless of what the Clojure side does.
-for verdict in no-game unconfirmed; do
+# EVERY verdict concede! can return, not a sample. Round 2 revert-checked the
+# two-token version: putting the shell arm back to `no-game|unconfirmed)` left
+# this file green, because the other tokens still exited non-zero — through the
+# ABSENT-token arm, which tells the seat the client reported no verdict and the
+# command may never have been sent. Two contradicting messages, which is the
+# collapse round 1 was filed for. So the exit code is not enough: each known
+# verdict must ALSO be kept out of the no-verdict sentence.
+#
+# The list is the one in concede!'s docstring. A verdict added there without an
+# arm in the dispatcher fails here rather than reaching a seat.
+for verdict in no-game stale-board already-decided not-sent unconfirmed decided-otherwise; do
     STUB_VERDICT="$verdict" run corp concede --force
     unset STUB_VERDICT
     if [[ "$CODE" -eq 0 ]]; then
         fail "verdict:$verdict" "exited 0 on a '$verdict' verdict — a concede that did not happen was reported as done. Output: $OUT"
-    elif [[ "$OUT" == *"Conceded game"* ]]; then
-        fail "verdict:$verdict" "claimed 'Conceded game' on a '$verdict' verdict. Output: $OUT"
+    elif [[ "$OUT" == *"Game over"* ]]; then
+        fail "verdict:$verdict" "claimed the game ended on a '$verdict' verdict. Output: $OUT"
+    elif [[ "$OUT" == *"could not confirm the outcome"* ]]; then
+        fail "verdict:$verdict" "a KNOWN verdict fell through to the no-verdict arm, which says the client reported nothing: $OUT"
     else
         ok "verdict:$verdict"
     fi

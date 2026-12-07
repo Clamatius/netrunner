@@ -2469,25 +2469,32 @@
 ;; join must still be able to run create-game/join).
 ;;
 ;; Michael's #322 rule: exit non-zero when the action demonstrably did not
-;; happen. So there are FIVE outcomes, not one, and only the last may claim the
-;; game ended:
-;;   :no-game         - no gameid, or a gameid with no board (a lobby that has
-;;                      not started). Nothing sent.
-;;   :already-decided - :winner was already set. Nothing sent.
-;;   :not-sent        - send-message! answered `false`: the socket refused it.
-;;   :unconfirmed     - sent, and no winner appeared inside the budget.
-;;   success          - a winner appeared that was NOT there before.
+;; happen. So there are SIX outcomes, not one, and only the last may claim this
+;; seat forfeited:
+;;   :no-game           - no gameid, or nothing that is a board. Nothing sent.
+;;   :stale-board       - the cached board is a DIFFERENT game's. Nothing sent.
+;;   :already-decided   - the game is over: a winner, or a tie. Nothing sent.
+;;   :not-sent          - send-message! answered `false`: the socket refused it.
+;;   :unconfirmed       - sent, and no outcome for THIS game inside the budget.
+;;   :decided-otherwise - the game ended, but not by this seat's concede.
+;;   success            - the engine recorded THIS seat's forfeit.
 ;;
-;; Three of those five are round-1 panel findings against the first draft, which
+;; Five of those six are panel findings against earlier drafts. Round 1's draft
 ;; had only :no-game (on `(nil? gameid)` alone) and a LEVEL-triggered :winner
-;; check. A seat reproduced the level trigger: with :winner pre-set, the first
-;; draft reported :success having changed nothing.
+;; check — a seat reproduced the level trigger by pre-setting :winner. Round 2
+;; then drove four more: a TIE has no :winner, so a concede overwrote a recorded
+;; tie (CRITICAL); a decided DIFFERENT game confirmed the pending concede; an
+;; opponent win by Agenda was reported as success; and re-reading @client-state
+;; after the poll raised an NPE when the close handler nil'd it in between.
 ;;
-;; The witness is :winner and not "a new log line": any opponent action adds a
-;; log line, so log movement is satisfied by events that are not this concede.
-;; And the success sentence reports what the engine SAYS rather than asserting
-;; the concede caused it — an opponent agenda win inside the same window makes
-;; the engine's `win` no-op ours, and a causal sentence would be wrong there.
+;; Every test in the function delegates: state/board?, the board's own :gameid
+;; compared BY STRING (the client's is a UUID, the board's arrives as a JSON
+;; string), state/game-over?, and send-message!'s own return. Three rounds of
+;; findings were all states a bespoke predicate had not pictured.
+;;
+;; The success SENTENCE claims no causation; the VERDICT is stricter than the
+;; sentence, because reason "Concede" does not say WHOSE: the opponent conceding
+;; inside the window records reason Concede with this seat as winner.
 
 (defn- ^:private concede-with
   "Run concede! over a client state, capturing output and verdict.
@@ -2515,9 +2522,11 @@
       (is (not (str/includes? out "Game over"))
           (str "must not claim the game ended, got: " out))))
   (testing "#346 r1/F3+F6: a gameid with NO BOARD is an unstarted lobby, not a game"
-    ;; A created-but-unstarted lobby has a :gameid and no board. The first draft
-    ;; tested (nil? gameid) only, sent the action to a lobby the engine holds no
-    ;; state for, and then told the seat it 'may still land'.
+    ;; A created-but-unstarted lobby on a FRESH client has a :gameid and no
+    ;; board. The first draft tested (nil? gameid) only, sent the action to a
+    ;; lobby the engine holds no state for, and then told the seat it 'may still
+    ;; land'. (The same lobby on a client that has played before keeps the old
+    ;; board — that is the :stale-board test below, which round 2 drove.)
     (let [sent (atom [])
           {:keys [verdict out]} (concede-with
                                  (assoc (mock-client-state :side "corp")
@@ -2540,7 +2549,73 @@
       (is (empty? @sent) (str "nothing may be sent over a diff vector, sent: " @sent))
       (is (= :no-game (:reason verdict)) (str "verdict must be :no-game, got: " verdict)))))
 
+(deftest test-concede-refuses-a-board-from-a-different-game
+  (testing "#346 r2/F13+F4: leave-game! keeps the board, so a later lobby holds the OLD game's"
+    ;; Driven by two seats through the real leave-game! and :lobby/state handler:
+    ;; leave-game! nils :gameid/:side and KEEPS :game-state, the lobby handler
+    ;; installs the new :gameid underneath it, and state/board? is perfectly
+    ;; happy. The harms are both real — a concede sent into a lobby the engine
+    ;; holds no state for, and an "already over" refusal quoting a game this seat
+    ;; is not in. The discriminator is the board's own :gameid.
+    ;;
+    ;; The round-2 fix for this was a :lobby-state :started check; a seat showed
+    ;; that is DEAD on the wire (no server arm writes :started false — an
+    ;; unstarted lobby simply has no :started key), so the identity test does
+    ;; the job instead.
+    (let [sent (atom [])
+          ;; The board's id arrives through JSON as a STRING; the client's is a
+          ;; UUID. A fixture using the same type on both sides would pass over a
+          ;; `=` comparison that never holds in production (#245's lesson, and
+          ;; the house comparison at ai_websocket_client_v2.clj:193).
+          state (-> (mock-client-state :side "corp")
+                    (assoc :gameid (java.util.UUID/fromString
+                                    "00000000-0000-0000-0000-000000000002"))
+                    (assoc-in [:game-state :gameid]
+                              "00000000-0000-0000-0000-000000000001")
+                    (assoc-in [:game-state :winner] :runner)
+                    (assoc-in [:game-state :reason] "Agenda"))
+          {:keys [verdict out]} (concede-with state (mock-websocket-send! sent))]
+      (is (empty? @sent)
+          (str "nothing may be sent while the board is another game's, sent: " @sent))
+      (is (= :stale-board (:reason verdict))
+          (str "verdict must be :stale-board, not :already-decided about the old game, got: " verdict))
+      (is (not (str/includes? out "already over"))
+          (str "must not report the OTHER game's result as this game's, got: " out))))
+  (testing "#346 r2: and the identity test holds when the types differ but the ids match"
+    ;; The other half of the same trap: a STRING board id against a UUID client
+    ;; id for the SAME game must NOT be refused. Under `=` every real concede
+    ;; would time out as :unconfirmed.
+    (let [sent (atom [])
+          id "00000000-0000-0000-0000-000000000001"
+          state (-> (mock-client-state :side "corp")
+                    (assoc :gameid (java.util.UUID/fromString id))
+                    (assoc-in [:game-state :gameid] id))
+          {:keys [verdict]} (concede-with state (mock-websocket-send! sent))]
+      (is (= 1 (count @sent))
+          (str "the same game spelled two ways must still be conceded, sent: " @sent))
+      (is (not= :stale-board (:reason verdict))
+          (str "a string/UUID mismatch is not a different game, got: " verdict)))))
+
 (deftest test-concede-refuses-a-game-that-is-already-over
+  (testing "#346 r2/F8+F10+F12 CRITICAL: a recorded TIE is a decided game and has no winner"
+    ;; The engine's `tie` sets :reason with NO :winner (winning.clj:49). The
+    ;; round-1 draft keyed on :winner alone, so the concede went through and a
+    ;; seat drove the recorded result changing from a tie to a Runner win by
+    ;; Concede. The fixture carries NO :end-time on purpose: :end-time is not in
+    ;; the serializer's state-keys, so a client never sees it, and the eight
+    ;; hand-written tie fixtures elsewhere in this suite all carry it — which is
+    ;; why state/game-over? read a tied game as in progress for as long as it
+    ;; did. A tie also has no winner to `name`, which is its own crash.
+    (let [sent (atom [])
+          state (-> (mock-client-state :side "corp")
+                    (assoc-in [:game-state :reason] "Tie"))
+          {:keys [verdict out]} (concede-with state (mock-websocket-send! sent))]
+      (is (empty? @sent)
+          (str "a tie must not be overwritten by a concede, sent: " @sent))
+      (is (= :already-decided (:reason verdict))
+          (str "a tie is a decided game, got: " verdict))
+      (is (str/includes? out "reason: Tie")
+          (str "the refusal must name the tie rather than crash on a nil winner, got: " out))))
   (testing "#346 r1/F5: a winner already in the state means nothing to concede"
     ;; Reproduced by a review seat against the first draft, whose :winner check
     ;; was LEVEL-triggered: a decided game satisfied it on the loop's first pass
@@ -2583,9 +2658,14 @@
 
 (deftest test-concede-confirms-against-the-engine
   (testing "#346: a concede the engine confirms reports the engine's own outcome"
+    ;; The board carries its :gameid as the wire does — a STRING, against the
+    ;; client's UUID — so the confirmation's identity test is actually exercised
+    ;; here rather than skipped by an absent key.
     (let [sent (atom [])
           {:keys [verdict out]}
-          (concede-with (mock-client-state :side "corp")
+          (concede-with (assoc-in (mock-client-state :side "corp")
+                                  [:game-state :gameid]
+                                  "00000000-0000-0000-0000-000000000001")
                         (fn [event-type data]
                           (swap! sent conj {:type event-type :data data})
                           ;; the engine's `win` sets :winner (game/core/winning.clj)
@@ -2595,16 +2675,21 @@
       (is (= 1 (count @sent)) (str "exactly one concede must be sent, sent: " @sent))
       (is (= "concede" (get-in (first @sent) [:data :command]))
           (str "the wire command must be \"concede\", sent: " @sent))
-      (is (= :success (:status verdict)) (str "a confirmed concede is a success, got: " verdict))
+      (is (= :success (:status verdict))
+          (str "a Concede recorded with the OTHER side winning is this seat's forfeit, got: " verdict))
       (is (str/includes? out "runner wins")
           (str "the seat must be told the engine's own outcome, got: " out))
       (is (str/includes? out "Concede")
           (str "and the engine's reason, got: " out))))
-  (testing "#346 r1/F8: an outcome with ANOTHER reason is reported as that, not as the concede"
+  (testing "#346 r1/F8 + r2/F5: an outcome with ANOTHER reason is NOT this seat's forfeit"
     ;; The opponent can win on agenda points inside the same window; the engine's
-    ;; `win` then no-ops ours. The first draft printed 'Conceded game — the engine
-    ;; awarded the win to runner', asserting a causation it could not know.
-    (let [{:keys [out]}
+    ;; `win` then no-ops ours. Round 1's draft printed 'Conceded game — the
+    ;; engine awarded the win to runner', asserting a causation it could not
+    ;; know. Round 2 showed the sentence was then honest but the VERDICT was not:
+    ;; :status :success is what the shell consumes, and #322's rule is that a
+    ;; non-zero exit means the action demonstrably did not happen — which is
+    ;; exactly what reason "Agenda" says about this concede.
+    (let [{:keys [verdict out]}
           (concede-with (mock-client-state :side "corp")
                         (fn [_ _]
                           (swap! state/client-state assoc-in [:game-state :winner] :runner)
@@ -2613,7 +2698,25 @@
       (is (str/includes? out "reason: Agenda")
           (str "the engine's reason must be reported verbatim, got: " out))
       (is (not (re-find #"(?i)conceded game|awarded the win" out))
-          (str "must not claim the concede decided a game it did not, got: " out))))
+          (str "must not claim the concede decided a game it did not, got: " out))
+      (is (= :decided-otherwise (:reason verdict))
+          (str "an outcome that is not this seat's forfeit is not a success, got: " verdict))
+      (is (not= :success (:status verdict)) (str "got: " verdict))))
+  (testing "#346 r3/F3: reason Concede does not say WHOSE — the opponent's own concede is not mine"
+    ;; If the OPPONENT concedes inside the window, the engine records reason
+    ;; "Concede" with THIS seat as winner. A reason-only verdict would report
+    ;; success and imply this seat forfeited a game it won.
+    (let [{:keys [verdict out]}
+          (concede-with (mock-client-state :side "corp")
+                        (fn [_ _]
+                          (swap! state/client-state assoc-in [:game-state :winner] :corp)
+                          (swap! state/client-state assoc-in [:game-state :reason] "Concede")
+                          :confirmed))]
+      (is (= :decided-otherwise (:reason verdict))
+          (str "a Concede that made THIS seat the winner is the opponent's, got: " verdict))
+      (is (not= :success (:status verdict)) (str "got: " verdict))
+      (is (str/includes? out "corp wins")
+          (str "the engine's own winner is still reported, got: " out))))
   (testing "#346: a concede the engine never confirms must NOT claim success"
     (let [sent (atom [])
           {:keys [verdict out]} (concede-with (mock-client-state :side "corp")
@@ -2624,5 +2727,5 @@
           (str "an unconfirmed concede is not a success, got: " verdict))
       (is (not (str/includes? out "Game over"))
           (str "must not claim the game ended, got: " out))
-      (is (re-find #"(?i)not reported an outcome|has not confirmed" out)
+      (is (re-find #"(?i)not reported an outcome" out)
           (str "the seat must be told the engine did not confirm, got: " out)))))

@@ -22,31 +22,49 @@
 # string — which it cannot do for an inline `#` inside a quoted string. One
 # spelling everywhere needs no parsing, so the check is a flat scan.
 #
-# TWO needles, because round 1 showed one was not enough. The first draft looked
-# only for `./send_command`, and 40 emitted strings in the dispatcher spelled the
-# command with NO PATH AT ALL (`error "Usage: send_command $CLIENT_NAME
-# card-text <card-name>"`), plus 2 in ai_basic_actions.clj and 1 in ai_core.clj.
-# A seat copying one of those from the repo root gets the same exit 127 the
-# first needle was written for — a reviewer reproduced it, and the mutation it
-# ran (rewrite the one fixed hint to the pathless form) left the guard green
-# while its header claimed "one spelling everywhere". A header that claims more
-# than the check does is the failure this file exists to prevent.
+# TWO rules, because one needle was not enough and the second needle I wrote
+# first was the wrong mechanism.
 #
-# BOUND OF THE SECOND NEEDLE, stated rather than implied. It matches
-# `send_command` with no leading `/` only when a SIDE ARGUMENT follows
-# ($CLIENT_NAME, $side, runner, corp, <side>, <runner|corp>, corp|runner) —
-# the invocation shape. That is deliberate: comments and prose name the tool
-# ("dev/send_command writes its invocation log") and must not be forced to stop.
-# What it therefore CANNOT see: a pathless hint whose next token is something
-# else, e.g. `send_command --help`. No such string exists today (measured, and
-# the count above is of every match of the needle, not a sample).
+# The first draft looked only for `./send_command`, and 40 emitted strings in the
+# dispatcher spelled the command with NO PATH AT ALL (`error "Usage:
+# send_command $CLIENT_NAME card-text <card-name>"`), plus 2 in
+# ai_basic_actions.clj and 1 in ai_core.clj. A seat copying one of those from the
+# repo root gets the same exit 127 the first rule was written for.
 #
+# My second draft answered that with a needle carrying a hand-maintained list of
+# side arguments ($CLIENT_NAME, runner, corp, <side> …). It missed FIVE live
+# strings on day one — `send_command $1 prompt` twice, `send_command $OPPONENT
+# status`, and `send_command help` in two playbooks — while its header claimed,
+# "measured", that no such string existed. A detector with a list is the wrong
+# shape for this, so the list is gone.
+#
+# Rule 2 is now a rule with nothing to maintain, scoped to the dispatcher: strip
+# dev/send_command's full-line comments, then forbid the token `send_command`
+# anywhere in what is left unless a `/` precedes it. Four occurrences existed
+# before this change (three hints and one line of emitted prose) and all four are
+# repaired; nothing in the dispatcher needs the bare token, so the rule needs no
+# exception.
+#
+# THREE BOUNDS, stated rather than implied, because the header that claimed more
+# than it checked is the failure this file exists to prevent:
+#   1. "Bare" means NOT PRECEDED BY `/`. `$SCRIPT_DIR/send_command` is a live
+#      non-comment token and is correct; `dev/send_command` in prose is correct
+#      too.
+#   2. Stripping full-line `#` comments also strips `#`-leading lines INSIDE the
+#      three help heredocs (send_command:505, :574, :860), which ARE emitted. No
+#      bare token lives there today, and this rule cannot see one if it appears.
+#   3. Rule 2 does not extend to dev/src/clj. A token rule cannot go there: 20 of
+#      its `send_command` mentions are prose in comments and docstrings naming
+#      the tool, and forcing those to change is churn in files this defect does
+#      not touch. The three pathless hints a round-1 seat found there are instead
+#      pinned ONE BY ONE below, which covers the known strings and does not
+#      pretend to cover unknown ones.
+
 # SCOPE, also stated. This guards the dispatcher, the code that prints to seats,
 # and the seat-facing documents:
 #   - dev/send_command
 #   - dev/src/clj/*.clj             (where most seat-facing hints are printed —
-#                                    12 correct invocations live there today, so
-#                                    the corpus is not vacuous)
+#                                    rule 1 only; see bound 3 above)
 #   - dev/instructions/**.md, *.txt  (the packet package.py assembles, README
 #                                    included — round 1 caught the *.md-only glob)
 #   - dev/seats/*.md                (the seat briefs)
@@ -103,40 +121,63 @@ $hits"
     fi
 done
 
-echo "--- nor PATHLESS, which exits 127 the same way (#347 round 1) ---"
-# The invocation shape: `send_command` with no leading `/` and a side argument
-# next. The bound of this needle is in the header. grep -E, and the leading
-# [^/] class rather than a lookbehind, because BSD grep has no PCRE: the
-# alternative start-of-line branch keeps a match at column 1 visible.
-PATHLESS='(^|[^/])send_command[[:space:]]+(\$\{?CLIENT_NAME\}?|\$side|runner|corp|<side>|<runner\|corp>|corp\|runner)'
-for f in "${FILES[@]}"; do
-    [[ -f "$f" ]] || continue
-    rel="${f#$REPO/}"
-    if hits=$(grep -nE "$PATHLESS" "$f"); then
-        fail "pathless:$rel" "spells the command with no path, which exits 127 from the repo root where seats run:
-$hits"
-    else
-        ok "pathless:$rel"
-    fi
+echo "--- the dispatcher names no bare send_command outside its comments (#347 r1/r2) ---"
+# No list to maintain: strip full-line comments, then any `send_command` token
+# not preceded by `/` is a failure. `[^_[:alnum:]]` after the token keeps
+# send_command_help_test.sh and friends out of it.
+DISPATCHER_BARE=$(sed 's/^[[:space:]]*#.*$//' "$ROOT/send_command" \
+    | grep -nE '(^|[^/_[:alnum:]])send_command([^_[:alnum:]]|$)' || true)
+if [[ -n "$DISPATCHER_BARE" ]]; then
+    fail "dispatcher-bare-token" "dev/send_command names the command with no path outside a comment, which exits 127 from the repo root where seats run (line numbers are of the comment-stripped text):
+$DISPATCHER_BARE"
+else
+    ok "dispatcher-bare-token"
+fi
+
+echo "--- rule 2 is not blind (positive control, both directions) ---"
+# A rule that matched nothing would make the assertion above vacuous. Feed it
+# the exact strings round 1 and round 2 reproduced exit 127 from, and the forms
+# it must NOT flag.
+probe_rule2 () {  # text -> exit 0 if flagged
+    printf '%s\n' "$1" | sed 's/^[[:space:]]*#.*$//' \
+        | grep -qE '(^|[^/_[:alnum:]])send_command([^_[:alnum:]]|$)'
+}
+for bad in 'error "Usage: send_command $CLIENT_NAME card-text <card-name>"' \
+           'error "... Check: send_command $1 prompt"' \
+           'error "... Check: send_command $OPPONENT status"' \
+           'echo "see send_command help"'; do
+    if probe_rule2 "$bad"; then ok "rule2-flags:${bad:0:34}"
+    else fail "rule2-flags:${bad:0:34}" "rule 2 does not flag a string a seat cannot run: $bad"; fi
+done
+for good in '# send_command writes its invocation log before it dispatches' \
+            'SELF="$SCRIPT_DIR/send_command"' \
+            'echo "  ./dev/send_command corp status"' \
+            '# census in send_command_help_test.sh requires every arm'; do
+    if probe_rule2 "$good"; then
+        fail "rule2-ignores:${good:0:34}" "rule 2 flags a correct or non-invocation line: $good"
+    else ok "rule2-ignores:${good:0:34}"; fi
 done
 
-echo "--- the pathless needle itself is not blind (positive control) ---"
-# A needle that matched nothing would make every assertion above vacuous. Feed
-# it the exact string round 1 reproduced, and a prose mention it must NOT flag.
-PROBE="$TMPDIR_PROBE/probe.txt"
-printf '%s\n' 'error "Usage: send_command $CLIENT_NAME card-text <card-name>"' > "$PROBE"
-if grep -qE "$PATHLESS" "$PROBE"; then
-    ok "needle-sees-the-reproduced-string"
-else
-    fail "needle-sees-the-reproduced-string" "the needle does not match the string a reviewer reproduced exit 127 from"
-fi
-printf '%s\n' '# dev/send_command writes its invocation log before it dispatches' > "$PROBE"
-printf '%s\n' './dev/send_command corp status' >> "$PROBE"
-if grep -qE "$PATHLESS" "$PROBE"; then
-    fail "needle-ignores-prose-and-correct-form" "the needle flags a prose mention or the CORRECT spelling: $(grep -nE "$PATHLESS" "$PROBE")"
-else
-    ok "needle-ignores-prose-and-correct-form"
-fi
+echo "--- every PATHLESS string a review seat found stays repaired (bound 3) ---"
+# Pinned one by one, because rule 2 cannot be extended outside the dispatcher: a
+# token rule cannot run over dev/src/clj (20 prose mentions) or over markdown
+# (where the tool's name appears in backticks as often as an invocation does).
+# These are the exact strings rounds 1 and 2 found spelled with no path. A
+# pin that no longer matches is a prompt to re-pin, not to delete: the string
+# moving is how the next regression would hide.
+while IFS='|' read -r file needle; do
+    if grep -q -- "$needle" "$ROOT/$file"; then
+        ok "pathless-pin:$file"
+    else
+        fail "pathless-pin:$file" "the repaired string is gone or changed shape; if it moved, re-pin it here rather than dropping it: $needle"
+    fi
+done <<'PINS'
+src/clj/ai_basic_actions.clj|Example: ./dev/send_command <side> end-turn --force
+src/clj/ai_basic_actions.clj|./dev/send_command <side> resync <game-id>
+src/clj/ai_core.clj|Usage: ./dev/send_command <side> resync <game-id>
+instructions/extras/runner-playbook.md|commands (see `./dev/send_command help`)
+netrunner-eval/runner-playbook.md|commands (see `./dev/send_command help`)
+PINS
 
 echo "--- the correct spelling is actually PRESENT (not just the wrong one absent) ---"
 # Without this, deleting every example would satisfy the check above. The two

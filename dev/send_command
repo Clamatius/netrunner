@@ -1708,7 +1708,7 @@ case "$COMMAND" in
     fix-credits)
         ensure_connection
         AMOUNT="${1:-}"
-        [[ -z "$AMOUNT" ]] && error "Usage: ./dev/send_command $CLIENT_NAME fix-credits <amount>\n  Example: fix-credits 10 (set to 10)\n  Example: fix-credits +5 (add 5)\n  Example: fix-credits -3 (subtract 3)"
+        [[ -z "$AMOUNT" ]] && error "Usage: ./dev/send_command $CLIENT_NAME fix-credits <amount>\n  <amount>: 10 sets credits to 10; +5 adds 5; -3 subtracts 3"
         # This arm had NO numeric guard, so the amount was interpolated into the
         # eval verbatim: `fix-credits '(do (ai-actions/end-turn!) 0)'` ENDED THE
         # TURN. The sign is part of its documented contract (`+5`, `-3`).
@@ -1808,11 +1808,11 @@ case "$COMMAND" in
                 ""|null) return 0 ;;
                 *[Dd]iscard\ down\ to*)
                     NR_NO_AUTO_PROMPT=1 "$SELF" "$1" discard \
-                        || error "the end-of-turn discard failed for $1; find-card stopped. Check: send_command $1 prompt"
+                        || error "the end-of-turn discard failed for $1; find-card stopped. Check: ./dev/send_command $1 prompt"
                     ;;
                 *)
                     error "a prompt is open on $1 that is not the end-of-turn discard: $pending
-   find-card stopped rather than select cards for it. Answer it yourself: send_command $1 prompt"
+   find-card stopped rather than select cards for it. Answer it yourself: ./dev/send_command $1 prompt"
                     ;;
             esac
         }
@@ -1901,7 +1901,7 @@ case "$COMMAND" in
                     error "the $OPPONENT bot is parked on a RUN that is waiting for you (active player / end-turn: ${BOUNDARY:-unknown}); find-card stopped rather than start another $CLIENT_NAME turn.
    find-card cannot play both sides of a run. Answer it yourself — ./dev/send_command $CLIENT_NAME monitor-run — and then run find-card again."
                 fi
-                error "the $OPPONENT's turn did not end (active player / end-turn: ${BOUNDARY:-unknown}); find-card stopped rather than start another $CLIENT_NAME turn. Check: send_command $OPPONENT status"
+                error "the $OPPONENT's turn did not end (active player / end-turn: ${BOUNDARY:-unknown}); find-card stopped rather than start another $CLIENT_NAME turn. Check: ./dev/send_command $OPPONENT status"
             fi
 
             # start-turn reports a refusal as a non-zero exit AND as printed text,
@@ -2053,7 +2053,7 @@ case "$COMMAND" in
         # diagnosis rather than a guess.
         if [[ "$SERVER" == "R" || "$SERVER" == "r" ]]; then
             error "Bare 'R' is not a server — this is 'run R&D' with the quotes missing.
-       The shell split it on '&' before send_command saw it (and separately
+       The shell split it on '&' before dev/send_command saw it (and separately
        reported 'command not found: D'). Retry with:  run \"R&D\""
         fi
 
@@ -2498,11 +2498,14 @@ case "$COMMAND" in
         #
         # A direct $AI_EVAL call rather than execute(): execute() prints the
         # value it gets, so the token itself would reach the seat.
-        # 10, matching ensure_connection's own evals: concede! polls for at most
-        # core/action-timeout (3s), so there is no case for a bigger budget here
-        # and a round-1 finding of my own called the 20 I first wrote
-        # undermotivated.
-        concede_result=$(TIMEOUT=10 "$AI_EVAL" "$CLIENT_NAME" "$CLIENT_PORT" '(do
+        # 20, and here is the arithmetic, because my own round-1 finding cut this
+        # to 10 on an incomplete one. ws/send-message! BLOCKS before concede!'s
+        # poll even starts: up to ~1.5s waiting for our :aid ack and up to ~5s
+        # for the resync it falls back to (ai_websocket_client_v2.clj). Add
+        # concede!'s 3s outcome poll and a connection round trip and 10s is not a
+        # margin, it is a coin flip on a silent engine — a review seat measured
+        # that and showed 20 passing where my comment claimed 10 was comfortable.
+        concede_result=$(TIMEOUT=20 "$AI_EVAL" "$CLIENT_NAME" "$CLIENT_PORT" '(do
           (require (quote [ai-basic-actions :as basic]))
           (let [r (basic/concede!)]
             (str "CONCEDE-VERDICT " (name (or (:reason r) (:status r))))))' 2>&1) || true
@@ -2516,13 +2519,17 @@ case "$COMMAND" in
         printf '%s\n' "$concede_result" | grep -v 'CONCEDE-VERDICT' | redact_secrets || true
         case "$concede_verdict" in
             success) ;;
-            no-game|already-decided|not-sent|unconfirmed)
-                # concede! has already said which of the four it is, and what to
-                # do next. Four arms rather than one because they are four
-                # different facts about this seat's own action: nothing to
-                # concede, nothing left to decide, the socket refused it, and
-                # sent-but-unreported. Round 1 found the first draft collapsing
-                # three of them into the fourth's sentence.
+            no-game|stale-board|already-decided|not-sent|unconfirmed|decided-otherwise)
+                # concede! has already said which of the six it is, and what to
+                # do next. Six arms rather than one because they are six
+                # different facts about this seat's own action: no game visible,
+                # a board belonging to another game, nothing left to decide, the
+                # socket refused it, sent-but-unreported, and the game ended for
+                # another reason. Every one of them was added because a review
+                # seat drove a state where the previous collapse told the seat
+                # something untrue. A verdict with no arm here falls into the
+                # absent-token arm below, which says the client reported nothing
+                # — the wrong sentence for a verdict it did report.
                 exit 1 ;;
             *)
                 # No verdict at all: the REPL answered something that carries

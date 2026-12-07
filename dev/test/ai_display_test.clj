@@ -4524,7 +4524,9 @@
       (is (str/includes? section "Max hand size is 3")
           (str "the warning must name the MODIFIED limit (3), not the base 5, got: " section))
       (is (not (str/includes? section "Discard to"))
-          (str "the warning must name the limit, not a discard target (r1/F4), got: " section))))
+          (str "the warning must name the limit, not a discard target (r1/F4), got: " section))
+      (is (not (str/includes? section "will prompt you"))
+          (str "and must promise no discard prompt (r3/F7), got: " section))))
   (testing "#345 corp: a RAISED limit must not warn, a LOWERED one must — separate read, same bug"
     (let [raised (:corp (hand-size-sections
                          (status-with-hand-size "corp" 6 {:base 5 :total 7})))
@@ -4536,17 +4538,57 @@
           (str "corp at 4 over a limit of 3 must warn, got: " lowered))
       (is (str/includes? lowered "Max hand size is 3")
           (str "corp warning must name the modified limit, got: " lowered))))
-  (testing "#345 r1/F4: a NEGATIVE limit prints no instruction a seat cannot follow"
-    ;; Core damage can drive :hand-size :total below zero. The first draft said
-    ;; "Discard to -1", and fired at hand-count 0 because 0 > -1. Naming the
-    ;; limit is true at every value; naming a target is not.
-    (let [section (:runner (hand-size-sections
-                            (status-with-hand-size "runner" 0 {:base 5 :total -1})))]
-      (is (not (str/includes? section "Discard to -1"))
-          (str "must not instruct a seat to discard to a negative count, got: " section))
-      (is (str/includes? section "Max hand size is -1")
-          (str "the engine's own limit is reported as it stands, got: " section))))
-  (testing "#345: the dead key is gone from the source, so no third read can reintroduce it"
-    (is (zero? (count (re-seq #"hand-size-modification"
-                              (slurp "dev/src/clj/ai_display.clj"))))
-        "ai_display.clj must not read :hand-size-modification — the engine never sends it")))
+  (testing "#345 r1/F4 + r3/F7+F9: the warning line is pinned WHOLE, and promises nothing"
+    ;; Two rounds on one sentence. Round 1: core damage can drive :hand-size
+    ;; :total below zero, and "Discard to -1" is an instruction no seat can
+    ;; follow (it also fires at hand-count 0, because 0 > -1). Round 2's
+    ;; replacement added "— the engine will prompt you to discard at end of
+    ;; turn", which is FALSE in that very state: turns.clj:145-146 flatlines a
+    ;; negative-limit Runner instead of prompting, and turns.clj:148 skips the
+    ;; prompt under :skip-discard. A seat revert-checked my round-1 assertions
+    ;; and showed they stayed green with the false clause restored, because they
+    ;; only looked for the limit and for the absence of "Discard to".
+    ;;
+    ;; So this pins the whole line by EQUALITY. A substring assertion cannot see
+    ;; an added clause, which is the one thing this sentence keeps growing.
+    (doseq [[side total hand-count] [["runner" -1 0] ["runner" 3 4] ["corp" 3 4]]]
+      (let [section (get (hand-size-sections
+                          (status-with-hand-size side hand-count {:base 5 :total total}))
+                         (keyword side))
+            line (->> (str/split-lines section)
+                      (filter #(str/includes? % "Over hand size"))
+                      first)]
+        (is (= (str "⚠️  Over hand size! Max hand size is " total) line)
+            (str side " at " hand-count " cards, limit " total
+                 ": the warning must be exactly the limit and nothing else — it may not"
+                 " promise a discard prompt the engine does not always give. Got: "
+                 (pr-str line))))))
+  (testing "#345 r3/F8: the CORP warning reads its count from the same board as its limit"
+    ;; The corp branch read (state/corp-hand-count) — a fresh deref — while its
+    ;; limit came from the gs bound at the top of show-status, so a board
+    ;; arriving between the two was compared with the OTHER board's limit. A
+    ;; review seat drove 6 cards against a stale limit of 5 with both boards
+    ;; legal. The RUNNER branch already read both from gs.
+    ;;
+    ;; A static fixture CANNOT catch this: both reads hit the same atom, so they
+    ;; agree unless the atom changes mid-render, and my first attempt at this
+    ;; test was vacuous for exactly that reason (reverting the fix left it
+    ;; green). The seam is the function itself — redefining state/corp-hand-count
+    ;; is what "a different board was read" looks like from inside show-status.
+    (let [board {:active-player "corp" :turn 10
+                 :runner {:click 0 :credit 6 :hand [] :hand-count 2 :agenda-point 0 :rig {}
+                          :user {:username "ai-runner"}}
+                 :corp {:click 3 :credit 8 :hand [] :hand-count 4 :agenda-point 0
+                        :deck-count 20 :servers {} :hand-size {:base 5 :total 5}
+                        :user {:username "ai-corp"}}}]
+      (with-mock-state (mock-client-state :side "corp" :game-state board)
+        ;; gs says 4 cards under a limit of 5: legal, no warning. The other
+        ;; board says 6, which WOULD be over that limit.
+        (with-redefs [ai-state/corp-hand-count (fn [& _] 6)]
+          (let [section (:corp (hand-size-sections (with-out-str (display/show-status))))]
+            (is (not (str/includes? section "Over hand size"))
+                (str "the warning must follow the board its LIMIT came from (4 cards, limit 5)"
+                     " — reading the count from elsewhere is the stale-board compare. Got: " section))
+            (is (str/includes? section "Hand: 4 cards")
+                (str "and the printed count is that board's too, got: " section))))))))
+

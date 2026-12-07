@@ -493,7 +493,10 @@
       ;; Check if we're in a lobby but game hasn't started yet
       (cond
         ;; Game has ended - show winner / tie banner
-        (and gs (or (:winner gs) (and (:reason gs) (:end-time gs))))
+        ;; The inline copy of this test was blind to a tie on the wire
+        ;; (:end-time never arrives — see state/game-over?). One call, one
+        ;; definition; a private copy is how that defect survived.
+        (and gs (state/game-over? gs))
         (let [winner (:winner gs)
               winner-str (when winner (str/capitalize (name winner)))
               winning-user (:winning-user gs)
@@ -749,8 +752,7 @@
                 ;; follow, and it fires at hand-count 0 because 0 > -1. One
                 ;; sentence that is true at every value beats a branch for the
                 ;; values somebody pictured.
-                (println (str "⚠️  Over hand size! Max hand size is " max-hand-size
-                              " — the engine will prompt you to discard at end of turn."))))
+                (println (str "⚠️  Over hand size! Max hand size is " max-hand-size))))
             (let [agenda-points (get-in gs [:runner :agenda-point] 0)
                   corp-scored (get-in gs [:corp :agenda-point] 0)
                   runner-stolen agenda-points
@@ -782,7 +784,14 @@
             (println "\n--- CORP ---")
             (println "Credits:" (state/corp-credits))
             (print-clicks-line "corp" (get-in gs [:corp :click]))
-            (let [hand-count (state/corp-hand-count)
+            ;; Both numbers come from the SAME board. The count used to be a
+            ;; fresh (state/corp-hand-count) deref against a limit read from the
+            ;; gs bound at the top of this fn, so a board arriving between the
+            ;; two was compared with the other board's limit — a review seat
+            ;; drove 6 cards against a stale limit of 5 with both boards legal.
+            ;; The RUNNER section above already reads both from gs.
+            (let [hand-count (get-in gs [:corp :hand-count]
+                                     (count (get-in gs [:corp :hand] [])))
                   ;; #345, as in the RUNNER section above: :hand-size :total
                   ;; is the modified limit the engine actually sends.
                   max-hand-size (get-in gs [:corp :hand-size :total] 5)]
@@ -794,8 +803,7 @@
                 ;; follow, and it fires at hand-count 0 because 0 > -1. One
                 ;; sentence that is true at every value beats a branch for the
                 ;; values somebody pictured.
-                (println (str "⚠️  Over hand size! Max hand size is " max-hand-size
-                              " — the engine will prompt you to discard at end of turn."))))
+                (println (str "⚠️  Over hand size! Max hand size is " max-hand-size))))
             (let [agenda-points (get-in gs [:corp :agenda-point] 0)
                   runner-tags (get-in gs [:runner :tag :base] 0)]
               (println "Agenda Points:" agenda-points "/ 7")
