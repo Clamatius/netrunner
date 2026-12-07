@@ -2496,6 +2496,22 @@
 ;; sentence, because reason "Concede" does not say WHOSE: the opponent conceding
 ;; inside the window records reason Concede with this seat as winner.
 
+(def ^:private wire-gameid
+  "The board's :gameid as the WIRE carries it: a STRING, where the client's own
+   :gameid is a UUID. mock-client-state's gameid is this value as a UUID, so a
+   fixture built with `in-game` exercises the string/UUID comparison concede!
+   actually performs — a same-type fixture would pass over a `=` that never
+   holds in production (#245's lesson)."
+  "00000000-0000-0000-0000-000000000001")
+
+(defn- ^:private in-game
+  "A client state whose BOARD identifies itself, which is what every real board
+   does (:gameid is on the serializer's state-keys whitelist). concede!'s
+   confirmation requires it: a board that does not say which game it belongs to
+   is no evidence that the engine decided THIS one (round-4 seat finding)."
+  [& kvs]
+  (assoc-in (apply mock-client-state kvs) [:game-state :gameid] wire-gameid))
+
 (defn- ^:private concede-with
   "Run concede! over a client state, capturing output and verdict.
    `send-fn` stands in for ws/send-message!."
@@ -2580,13 +2596,25 @@
       (is (= :stale-board (:reason verdict))
           (str "verdict must be :stale-board, not :already-decided about the old game, got: " verdict))
       (is (not (str/includes? out "already over"))
-          (str "must not report the OTHER game's result as this game's, got: " out))))
+          (str "must not report the OTHER game's result as this game's, got: " out))
+      ;; r4/F1+F2, both seats, reproduced: the refusal used to say "'status'
+      ;; resyncs". sync-verdict! has NO gameid-mismatch arm, so a stale board
+      ;; answers :synced (or :game-over, which --allow-decided lets through) and
+      ;; `status` prints the old game's board back, banner and all. Guidance text
+      ;; is code: a hint naming a recovery that does not happen sends the seat
+      ;; round the same loop. Pinned by the claim, not by the whole sentence,
+      ;; because the sentence may be reworded and the claim may not return.
+      (is (not (re-find #"(?i)resync" out))
+          (str "the refusal may not promise a resync: nothing in the status path"
+               " resyncs a gameid mismatch. Got: " out))
+      (is (str/includes? out "replaced when this lobby's game starts")
+          (str "and it must say what actually clears the stale board, got: " out))))
   (testing "#346 r2: and the identity test holds when the types differ but the ids match"
     ;; The other half of the same trap: a STRING board id against a UUID client
     ;; id for the SAME game must NOT be refused. Under `=` every real concede
     ;; would time out as :unconfirmed.
     (let [sent (atom [])
-          id "00000000-0000-0000-0000-000000000001"
+          id wire-gameid
           state (-> (mock-client-state :side "corp")
                     (assoc :gameid (java.util.UUID/fromString id))
                     (assoc-in [:game-state :gameid] id))
@@ -2638,6 +2666,50 @@
         (is (not (str/includes? out "concede was sent"))
             (str "must not claim a send, got: " out))))))
 
+(deftest test-concede-renders-an-outcome-with-no-winner
+  (testing "#346 r4/F6: an IN-FLIGHT tie must not crash on (name nil)"
+    ;; The already-decided refusal has a tie case and a test; the SUCCESS branch
+    ;; renders a winner too, and a tie arriving while the concede is in flight
+    ;; reaches that branch with :winner nil. A seat showed that restoring
+    ;; (name winner) there left every existing test green — the refusal's tie
+    ;; fixture never reaches this code path.
+    (let [{:keys [verdict out]}
+          (concede-with (in-game :side "corp")
+                        (fn [_ _]
+                          ;; a tie landing after the send: :reason, no :winner
+                          (swap! state/client-state assoc-in [:game-state :reason] "Tie")
+                          :confirmed))]
+      (is (str/includes? out "a tie")
+          (str "a winnerless outcome must render as a tie, not crash, got: " out))
+      (is (str/includes? out "reason: Tie")
+          (str "and carry the engine's reason, got: " out))
+      (is (= :decided-otherwise (:reason verdict))
+          (str "a tie is not this seat's forfeit, got: " verdict)))))
+
+(deftest test-concede-confirmation-needs-the-board-to-identify-itself
+  (testing "#346 r4/F5: a board with NO :gameid cannot confirm a concede"
+    ;; A seat drove a partial board, with no :gameid and a Runner win by
+    ;; Concede, confirming a concede sent for a DIFFERENT game — and showed that
+    ;; deleting the poll's identity test altogether left the suite green. The
+    ;; first draft was lenient here on a symmetry argument with the pre-send
+    ;; refusal; refusing and confirming are not the same claim, and each needs
+    ;; evidence for what it asserts.
+    (let [{:keys [verdict out]}
+          (concede-with (in-game :side "corp")
+                        (fn [_ _]
+                          (reset! state/client-state
+                                  {:connected true :side "corp"
+                                   :gameid (java.util.UUID/fromString wire-gameid)
+                                   ;; a partial board: no :gameid at all
+                                   :game-state {:winner :runner :reason "Concede"}})
+                          :confirmed))]
+      (is (not= :success (:status verdict))
+          (str "an unidentified board must not confirm a forfeit, got: " verdict))
+      (is (= :unconfirmed (:reason verdict))
+          (str "with no identifying evidence the honest verdict is :unconfirmed, got: " verdict))
+      (is (not (str/includes? out "Game over"))
+          (str "and nothing may claim the game ended, got: " out)))))
+
 (deftest test-concede-reports-a-refused-socket-as-not-sent
   (testing "#346 r1/F1: send-message! answering `false` means NOTHING went out"
     ;; ws/send-message! documents three answers for a :game/action: :confirmed,
@@ -2645,7 +2717,7 @@
     ;; discarded the value, waited, and reported 'sent, but not confirmed' — a
     ;; false claim about this seat's own action, and it points at the wrong
     ;; recovery (re-check the game, rather than reconnect).
-    (let [{:keys [verdict out]} (concede-with (mock-client-state :side "corp")
+    (let [{:keys [verdict out]} (concede-with (in-game :side "corp")
                                               (fn [_ _] false))]
       (is (= :not-sent (:reason verdict)) (str "verdict must be :not-sent, got: " verdict))
       (is (not= :success (:status verdict)) (str "must not report success, got: " verdict))
@@ -2663,9 +2735,7 @@
     ;; here rather than skipped by an absent key.
     (let [sent (atom [])
           {:keys [verdict out]}
-          (concede-with (assoc-in (mock-client-state :side "corp")
-                                  [:game-state :gameid]
-                                  "00000000-0000-0000-0000-000000000001")
+          (concede-with (in-game :side "corp")
                         (fn [event-type data]
                           (swap! sent conj {:type event-type :data data})
                           ;; the engine's `win` sets :winner (game/core/winning.clj)
@@ -2690,7 +2760,7 @@
     ;; non-zero exit means the action demonstrably did not happen — which is
     ;; exactly what reason "Agenda" says about this concede.
     (let [{:keys [verdict out]}
-          (concede-with (mock-client-state :side "corp")
+          (concede-with (in-game :side "corp")
                         (fn [_ _]
                           (swap! state/client-state assoc-in [:game-state :winner] :runner)
                           (swap! state/client-state assoc-in [:game-state :reason] "Agenda")
@@ -2707,7 +2777,7 @@
     ;; "Concede" with THIS seat as winner. A reason-only verdict would report
     ;; success and imply this seat forfeited a game it won.
     (let [{:keys [verdict out]}
-          (concede-with (mock-client-state :side "corp")
+          (concede-with (in-game :side "corp")
                         (fn [_ _]
                           (swap! state/client-state assoc-in [:game-state :winner] :corp)
                           (swap! state/client-state assoc-in [:game-state :reason] "Concede")
@@ -2719,7 +2789,7 @@
           (str "the engine's own winner is still reported, got: " out))))
   (testing "#346: a concede the engine never confirms must NOT claim success"
     (let [sent (atom [])
-          {:keys [verdict out]} (concede-with (mock-client-state :side "corp")
+          {:keys [verdict out]} (concede-with (in-game :side "corp")
                                               (mock-websocket-send! sent))]
       (is (= 1 (count @sent)) (str "the concede was still sent, sent: " @sent))
       (is (= :unconfirmed (:reason verdict)) (str "verdict must be :unconfirmed, got: " verdict))

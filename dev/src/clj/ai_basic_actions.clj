@@ -2403,7 +2403,14 @@
       (and board-gameid (not= (str board-gameid) (str gameid)))
       (do
         (println "⛔ Refusing concede: the cached board belongs to a different game than this seat's. Nothing was sent.")
-        (println "   'status' resyncs and says where this seat stands; concede again once the board is this game's.")
+        ;; NOT "'status' resyncs". Both seats drove this: sync-verdict! has no
+        ;; gameid-mismatch arm, so a stale board answers :synced (or :game-over,
+        ;; which --allow-decided lets through) and `status` prints the OLD game's
+        ;; board, banner and all. A hint that names a recovery which does not
+        ;; happen sends the seat round the same loop. This board is replaced when
+        ;; the new lobby's game starts, and that is all this arm can truthfully
+        ;; say.
+        (println "   'status' says where this seat stands; this cached board is replaced when this lobby's game starts.")
         (core/with-cursor {:status :error :reason :stale-board}))
 
       ;; ALREADY DECIDED, winner or tie. Sending here is a no-op the engine logs
@@ -2423,13 +2430,20 @@
         (core/with-cursor {:status :error :reason :already-decided}))
 
       :else
-      (let [deadline (+ (System/currentTimeMillis) core/action-timeout)
-            sent (ws/send-message! :game/action
+      (let [sent (ws/send-message! :game/action
                                    {:gameid (if (string? gameid)
                                               (java.util.UUID/fromString gameid)
                                               gameid)
                                     :command "concede"
-                                    :args nil})]
+                                    :args nil})
+            ;; AFTER the send, not before it. ws/send-message! blocks on its own
+            ;; :aid ack and the resync it falls back to (~6.5s worst case), so a
+            ;; deadline set in this let's first binding could be spent before the
+            ;; outcome poll ran at all — a seat reproduced that with a delayed
+            ;; send, and it falsified the very arithmetic I used to justify the
+            ;; shell's TIMEOUT. The budget is for waiting on the ENGINE's
+            ;; outcome, so it starts when the waiting does.
+            deadline (+ (System/currentTimeMillis) core/action-timeout)]
         (if (false? sent)
           ;; `false` is send-message!'s \"the socket would not take it\". Not a
           ;; timeout and not an unconfirmed send: nothing went out, so neither
@@ -2448,19 +2462,22 @@
           (let [observed (loop []
                            (let [now (:game-state @state/client-state)]
                              (cond
-                               ;; Same leniency as the pre-send identity test
-                               ;; above, and for the same reason: an ABSENT
-                               ;; board :gameid is no evidence of a different
-                               ;; game. :gameid IS on the serializer's
-                               ;; state-keys whitelist, so a real board carries
-                               ;; one; a board without it is partial, and
-                               ;; rejecting the confirmation there would turn
-                               ;; every such concede into a false :unconfirmed.
-                               ;; Refusing and confirming must read the same
-                               ;; evidence the same way or one of them is wrong.
+                               ;; POSITIVE identity, unlike the pre-send
+                               ;; refusal. My first draft used the same leniency
+                               ;; in both and argued symmetry; a seat drove a
+                               ;; partial board with no :gameid confirming a
+                               ;; concede for a different game, and the argument
+                               ;; was wrong because a refusal and a confirmation
+                               ;; are not the same claim. Refusing asks "is there
+                               ;; evidence this is someone else's game" and an
+                               ;; absent id is none; CONFIRMING asks "is there
+                               ;; evidence the engine decided MY game" and an
+                               ;; absent id is none of that either. Each side
+                               ;; needs evidence for what it asserts. :gameid is
+                               ;; on the serializer's state-keys whitelist, so a
+                               ;; real board always carries one.
                                (and (state/board? now)
-                                    (let [id (:gameid now)]
-                                      (or (nil? id) (= (str id) (str gameid))))
+                                    (= (str (:gameid now)) (str gameid))
                                     (state/game-over? now))
                                now
 
@@ -2478,9 +2495,16 @@
                     reason (:reason observed)
                     my-side (state/my-side-kw client-state)
                     ;; The wire's :winner may be a string or a keyword; compare
-                    ;; by name, and treat an unknown side as \"not mine\".
+                    ;; by name.
                     winner-name (when winner (name winner))
-                    opponent (when my-side (if (= my-side :corp) "runner" "corp"))
+                    ;; ONLY from a side that actually resolves. `reconnect-game!`
+                    ;; can leave :side as \"Any Side\", which my-side-kw turns
+                    ;; into a keyword that is neither :corp nor :runner — and a
+                    ;; draft that guarded only nil picked \"corp\" as the
+                    ;; opponent, so a genuine Corp forfeit came back
+                    ;; :decided-otherwise, exit 1, with no hint why (seat
+                    ;; finding). Unresolved is its own thing and says so below.
+                    opponent (case my-side :corp "runner" :runner "corp" nil)
                     my-forfeit? (and (= reason "Concede")
                                      opponent
                                      (= winner-name opponent))]
@@ -2492,7 +2516,20 @@
                 (if my-forfeit?
                   (core/with-cursor {:status :success :winner winner})
                   (do
-                    (println "   That outcome is NOT this seat's forfeit, so the concede did not decide the game.")
+                    ;; NOT \"the concede did not decide the game\". That is a
+                    ;; causal claim, and it is false in the race this fn's own
+                    ;; docstring records: the poll can return on an intermediate
+                    ;; tie while the server then processes the concede and
+                    ;; records this seat's forfeit after all. What this seat can
+                    ;; say is what the engine's record SAYS, and that it is not
+                    ;; this seat's forfeit as recorded — two rounds were spent
+                    ;; taking a causal claim out of the sentence above this one.
+                    (println (if opponent
+                               "   That is not recorded as this seat's forfeit."
+                               (str "   This seat's side is unresolved (:side is "
+                                    (pr-str (:side client-state))
+                                    "), so it cannot tell whose forfeit this is."
+                                    " 'status' after a resync can.")))
                     (core/with-cursor {:status :error :reason :decided-otherwise
                                        :winner winner})))))))))))
 

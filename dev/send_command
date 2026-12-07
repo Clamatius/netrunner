@@ -2054,7 +2054,7 @@ case "$COMMAND" in
         if [[ "$SERVER" == "R" || "$SERVER" == "r" ]]; then
             error "Bare 'R' is not a server — this is 'run R&D' with the quotes missing.
        The shell split it on '&' before dev/send_command saw it (and separately
-       reported 'command not found: D'). Retry with:  run \"R&D\""
+       reported 'command not found: D'). Retry with:  ./dev/send_command $CLIENT_NAME run \"R&D\""
         fi
 
         ensure_connection

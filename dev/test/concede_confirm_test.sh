@@ -71,9 +71,14 @@ STDIN: $(cat)"; break; fi
 done
 echo "$line" >> "$STUB_CALLS"
 if [[ "$*" == *"concede!"* ]]; then
+    # The stand-in engine emits what concede! emits: its human line AND the
+    # token. A token-only stub made one assertion below pass for the wrong
+    # reason — the dispatcher prints concede!'s output verbatim, and for
+    # decided-otherwise that output legitimately CONTAINS the engine's own
+    # "Game over" result line (seat finding, round 4). STUB_HUMAN carries it.
     case "${STUB_VERDICT:-success}" in
         none) echo '"something else entirely"' ;;
-        *)    echo "\"CONCEDE-VERDICT ${STUB_VERDICT:-success}\"" ;;
+        *)    printf '"%s%s"\n' "${STUB_HUMAN:-}" "CONCEDE-VERDICT ${STUB_VERDICT:-success}" ;;
     esac
 else
     echo '"ok"'
@@ -89,7 +94,7 @@ fail() { echo "FAIL [$1]: $2"; fails=$((fails+1)); }
 run() {  # args...
     : > "$STUB_CALLS"
     OUT=$(AI_EVAL="$STUB" NR_NO_AUTO_PROMPT=1 STUB_VERDICT="${STUB_VERDICT:-success}" \
-          "$SEND_CMD" "$@" 2>&1) && CODE=0 || CODE=$?
+          STUB_HUMAN="${STUB_HUMAN:-}" "$SEND_CMD" "$@" 2>&1) && CODE=0 || CODE=$?
     CALLS=$(cat "$STUB_CALLS")
 }
 
@@ -227,14 +232,32 @@ for verdict in no-game stale-board already-decided not-sent unconfirmed decided-
     unset STUB_VERDICT
     if [[ "$CODE" -eq 0 ]]; then
         fail "verdict:$verdict" "exited 0 on a '$verdict' verdict — a concede that did not happen was reported as done. Output: $OUT"
-    elif [[ "$OUT" == *"Game over"* ]]; then
-        fail "verdict:$verdict" "claimed the game ended on a '$verdict' verdict. Output: $OUT"
     elif [[ "$OUT" == *"could not confirm the outcome"* ]]; then
         fail "verdict:$verdict" "a KNOWN verdict fell through to the no-verdict arm, which says the client reported nothing: $OUT"
     else
         ok "verdict:$verdict"
     fi
 done
+
+# decided-otherwise is the one verdict whose HUMAN output names a real game-over
+# result, because the engine did decide the game — just not by this seat's
+# forfeit. The dispatcher must pass that through and still exit non-zero. The
+# previous version of this loop forbade "Game over" for every non-success
+# verdict, which would have failed correct behaviour; it only passed because the
+# stub emitted no human text at all.
+STUB_HUMAN='🏳️  Game over — the engine reports runner wins, reason: Agenda. This seat'"'"'s concede was sent.
+   That is not recorded as this seat'"'"'s forfeit.
+' STUB_VERDICT=decided-otherwise run corp concede --force
+unset STUB_HUMAN STUB_VERDICT
+if [[ "$CODE" -eq 0 ]]; then
+    fail "decided-otherwise-passes-the-result-through" "exited 0 — an outcome that is not this seat's forfeit was reported as one. Output: $OUT"
+elif [[ "$OUT" != *"reason: Agenda"* ]]; then
+    fail "decided-otherwise-passes-the-result-through" "the engine's own result was swallowed; a seat needs to know the game ended. Output: $OUT"
+elif [[ "$OUT" == *"could not confirm the outcome"* ]]; then
+    fail "decided-otherwise-passes-the-result-through" "fell through to the no-verdict arm over a verdict the client did report. Output: $OUT"
+else
+    ok "decided-otherwise-passes-the-result-through"
+fi
 
 # An ABSENT token is its own case: the backend answered something that carries no
 # verdict (a stale REPL, a hiccup), so this seat cannot tell whether the concede

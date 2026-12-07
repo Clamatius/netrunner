@@ -192,6 +192,30 @@
       (is (= "GAME-OVER winner=corp turn=18"
              (str/trim (with-out-str (display/game-over-status))))))))
 
+(deftest test-show-status-reports-a-WIRE-tie-as-game-over
+  ;; #346 r3/r4: show-status had its own inline copy of the game-over test,
+  ;; `(or (:winner gs) (and (:reason gs) (:end-time gs)))`, and :end-time is not
+  ;; in the serializer's state-keys — so it never reaches a client and the
+  ;; conjunct is false for every tie a seat can see. show-status therefore
+  ;; printed a TIED GAME AS LIVE. The inline copy now calls state/game-over?,
+  ;; which was corrected in the same change; a seat showed that restoring the
+  ;; inline version left the display suite green, because every tie fixture in
+  ;; it carries an :end-time the wire strips.
+  ;;
+  ;; This fixture deliberately has NO :end-time. That is what a tie looks like
+  ;; after strip-state.
+  (testing "a tie on the wire (:reason, no :end-time) renders as GAME OVER"
+    (with-mock-state (mock-client-state
+                      :side "corp"
+                      :game-state {:reason "Tie" :turn 12
+                                   :corp {:agenda-point 3 :hand-count 2}
+                                   :runner {:agenda-point 3 :hand-count 4}})
+      (let [out (with-out-str (display/show-status))]
+        (is (str/includes? out "GAME OVER")
+            (str "a tie is a finished game and must say so, got: " out))
+        (is (str/includes? out "tie")
+            (str "and name it as a tie rather than a win, got: " out))))))
+
 (deftest test-game-over-status-tie
   (testing "tie prints winner=tie"
     (with-mock-state (mock-client-state

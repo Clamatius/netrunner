@@ -162,7 +162,7 @@ It is silent on opponent economy/draws/installs — those don't require you to a
 - A timeout expiring is NOT proof the opponent is stuck. Before concluding deadlock: send `chat "ping"`, then re-issue `wait --since $CURSOR`. Only after a second full timeout with no log activity should you assume something is actually broken.
 - During a run you initiated, the Corp gets paid-ability windows for rez/fire-subs decisions — these can take a while. Stay patient; do not jack out preemptively just because waiting is slow.
 - During the opponent's run against you (Corp side), use `monitor-run` to participate — it auto-handles priority windows and surfaces real decisions. `wait` alone is NOT enough during runs against you. For an autonomous Corp seat, prefer `monitor-run --persistent`: it owns the whole run with one command, sleeping through empty priority windows and waking only for a real rez/fire/access decision, run end, or an encounter the wire cannot name (it resyncs once, then parks with recovery text — do not fire or continue on a guess) (so you don't re-issue `monitor-run` through every symmetric pass-priority window).
-- Humans use the Jinteki web UI, not send_command
+- Humans use the Jinteki web UI, not dev/send_command
 - For AI-vs-AI, both sides should use cursor pattern
 
 ---

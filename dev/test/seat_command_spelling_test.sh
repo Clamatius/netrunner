@@ -121,18 +121,27 @@ $hits"
     fi
 done
 
-echo "--- the dispatcher names no bare send_command outside its comments (#347 r1/r2) ---"
+echo "--- no bare send_command token in the dispatcher or the packet (#347 r1/r2/r4) ---"
 # No list to maintain: strip full-line comments, then any `send_command` token
 # not preceded by `/` is a failure. `[^_[:alnum:]]` after the token keeps
 # send_command_help_test.sh and friends out of it.
-DISPATCHER_BARE=$(sed 's/^[[:space:]]*#.*$//' "$ROOT/send_command" \
-    | grep -nE '(^|[^/_[:alnum:]])send_command([^_[:alnum:]]|$)' || true)
-if [[ -n "$DISPATCHER_BARE" ]]; then
-    fail "dispatcher-bare-token" "dev/send_command names the command with no path outside a comment, which exits 127 from the repo root where seats run (line numbers are of the comment-stripped text):
-$DISPATCHER_BARE"
-else
-    ok "dispatcher-bare-token"
-fi
+#
+# The PACKET is in this rule as of round 4. It was left to the ./send_command
+# needle, which cannot see a pathless form, and a seat showed that restoring one
+# `send_command runner status` in it passes the whole file — in the one document
+# every model seat is handed. Its single prose mention of the tool by name now
+# reads `dev/send_command`, so the strict rule applies there with no exception.
+# (The other documents keep the one needle: see bound 3.)
+for rel in send_command instructions/player_instructions.md; do
+    BARE=$(sed 's/^[[:space:]]*#.*$//' "$ROOT/$rel" \
+        | grep -nE '(^|[^/_[:alnum:]])send_command([^_[:alnum:]]|$)' || true)
+    if [[ -n "$BARE" ]]; then
+        fail "bare-token:$rel" "names the command with no path outside a comment, which exits 127 from the repo root where seats run (line numbers are of the comment-stripped text):
+$BARE"
+    else
+        ok "bare-token:$rel"
+    fi
+done
 
 echo "--- rule 2 is not blind (positive control, both directions) ---"
 # A rule that matched nothing would make the assertion above vacuous. Feed it
@@ -165,6 +174,17 @@ echo "--- every PATHLESS string a review seat found stays repaired (bound 3) ---
 # These are the exact strings rounds 1 and 2 found spelled with no path. A
 # pin that no longer matches is a prompt to re-pin, not to delete: the string
 # moving is how the next regression would hide.
+#
+# EMITTED strings only. One round-3 pin matched a source COMMENT, so rewording a
+# comment failed this guard and the failure told the maintainer to put the
+# comment back — a guard over seat-facing text must pin seat-facing text (seat
+# finding, round 4).
+#
+# The last two pins are a different shape: hints that print an ARGUMENT with no
+# command at all (`fix-credits +5`, `run "R&D"`). No token rule can see those —
+# there is nothing to match — so they are pinned by the repaired text. A seat
+# reproduced both: copied from the repo root they look for a program called
+# `fix-credits` and exit 127.
 while IFS='|' read -r file needle; do
     if grep -q -- "$needle" "$ROOT/$file"; then
         ok "pathless-pin:$file"
@@ -173,10 +193,11 @@ while IFS='|' read -r file needle; do
     fi
 done <<'PINS'
 src/clj/ai_basic_actions.clj|Example: ./dev/send_command <side> end-turn --force
-src/clj/ai_basic_actions.clj|./dev/send_command <side> resync <game-id>
 src/clj/ai_core.clj|Usage: ./dev/send_command <side> resync <game-id>
 instructions/extras/runner-playbook.md|commands (see `./dev/send_command help`)
 netrunner-eval/runner-playbook.md|commands (see `./dev/send_command help`)
+send_command|<amount>: 10 sets credits to 10; +5 adds 5; -3 subtracts 3
+send_command|Retry with:  ./dev/send_command $CLIENT_NAME run
 PINS
 
 echo "--- the correct spelling is actually PRESENT (not just the wrong one absent) ---"
