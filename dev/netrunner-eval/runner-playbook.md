@@ -1,6 +1,6 @@
 # Runner Playbook
 
-**Purpose:** Strategic guidance for Runner play in Netrunner. Assumes you know the rules (see `netrunner-complete-mechanics.md`) and commands (see `send_command help`).
+**Purpose:** Strategic guidance for Runner play in Netrunner. Assumes you know the rules (see `netrunner-complete-mechanics.md`) and commands (see `./dev/send_command help`).
 
 **Core objective:** Find 7 agenda points before Corp scores 7 (6s in tutorial game). Do this through volume of accesses.
 
@@ -271,7 +271,7 @@ Draws needed: 4 - 3 = 1 draw before running
 **Type matching is mandatory:**
 **Always check ICE type first:**
 ```
-./send_command runner card-text "Palisade"
+./dev/send_command runner card-text "Palisade"
 Output: ICE - Barrier
 Conclusion: Need Cleaver to break
 ```

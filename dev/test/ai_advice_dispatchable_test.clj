@@ -55,8 +55,19 @@
 (def ^:private usage-line-re
   "`dev/send_command`'s own refusal for a missing argument. Every one of these
    sits behind a `[[ -z \"$VAR\" ]]` test, so the command named in it requires
-   at least one argument."
-  #"error \"Usage: send_command \$CLIENT_NAME ([a-z0-9][a-z0-9-]*)([^\"]*)\"")
+   at least one argument.
+
+   #347 round 1: the path is part of this pattern and it moved. These usage
+   strings used to spell the command PATHLESS (`Usage: send_command
+   $CLIENT_NAME ...`), which a seat copying them from the repo root cannot run —
+   exit 127, the defect #347 is about. They now carry `./dev/send_command`, and
+   this regex had to follow. The prefix is matched LOOSELY (anything up to the
+   command word) rather than pinned to today's spelling, because this extractor
+   is the instrument the hard rule below depends on: a spelling change must not
+   be able to silently empty it. `the-dispatcher-extractor-reads-the-dispatcher`
+   is what caught the stale version — it asserts, both ways, that the extractor
+   finds real argument-taking commands and not argument-free ones."
+  #"error \"Usage: \S*send_command \$CLIENT_NAME ([a-z0-9][a-z0-9-]*)([^\"]*)\"")
 
 (defn arg-requiring-commands
   "command -> the argument text its usage line prints, read from the dispatcher."

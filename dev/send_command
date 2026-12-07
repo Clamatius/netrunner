@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # send_command - Simplified AI player control interface
-# Usage: ./send_command <runner|corp> <action> [args...]
-#   e.g. ./send_command runner status
-#        ./send_command corp create-game "Test"
+# Usage: ./dev/send_command <runner|corp> <action> [args...]
+#   e.g. ./dev/send_command runner status
+#        ./dev/send_command corp create-game "Test"
 # Only help and clear-heartbeats run without a side (#279).
 
 set -euo pipefail
@@ -135,7 +135,7 @@ did_you_mean() {
         # as one mangled command — a seat model tried to run it verbatim.
         echo -e "${YELLOW}💡 Did you mean: ${hits//|/ | }${NC}" >&2
     else
-        echo -e "${YELLOW}💡 Run './send_command <side> help' for your commands, 'help --full' for player commands, or 'help --dev' for dev/test ones.${NC}" >&2
+        echo -e "${YELLOW}💡 Run './dev/send_command <side> help' for your commands, 'help --full' for player commands, or 'help --dev' for dev/test ones.${NC}" >&2
     fi
 }
 
@@ -443,7 +443,7 @@ help_entry_from() {
 show_help_compact() {
     # Role-aware: a seat only sees the actions legal for its side, so a Runner
     # never reads (or is tempted by) rez/advance/score and a Corp never reads
-    # run/jack-out. With no side (./send_command help — human/doc usage) we show
+    # run/jack-out. With no side (./dev/send_command help — human/doc usage) we show
     # the combined form for backward compatibility.
     local role_actions role_running role_examples
     case "$CLIENT_NAME" in
@@ -461,10 +461,10 @@ show_help_compact() {
                    'help --full' for flags.
   monitor-run      The SAME command under an older name. Both are accepted;
                    'continue' is the one everything else refers to."
-            role_examples="  ./send_command corp status
-  ./send_command corp install \"Hedge Fund\" HQ
-  ./send_command corp advance \"Project Atlas\"
-  ./send_command corp score \"Project Atlas\""
+            role_examples="  ./dev/send_command corp status
+  ./dev/send_command corp install \"Hedge Fund\" HQ
+  ./dev/send_command corp advance \"Project Atlas\"
+  ./dev/send_command corp score \"Project Atlas\""
             ;;
         runner)
             role_actions="${GREEN}Card Actions:${NC}
@@ -476,10 +476,10 @@ show_help_compact() {
                    'command not found: D' instead of a run.
   continue         Continue run / pass priority
   jack-out         Abort the run (movement window only — not mid-encounter)"
-            role_examples="  ./send_command runner status
-  ./send_command runner run HQ
-  ./send_command runner install \"Cleaver\"
-  ./send_command runner choose 0"
+            role_examples="  ./dev/send_command runner status
+  ./dev/send_command runner run HQ
+  ./dev/send_command runner install \"Cleaver\"
+  ./dev/send_command runner choose 0"
             ;;
         *)
             role_actions="${GREEN}Card Actions:${NC}
@@ -496,9 +496,9 @@ show_help_compact() {
   jack-out         Runner: abort the run (movement window only — not mid-encounter)
   monitor-run      Corp: participate in opponent's run (auto-pass priority
                    windows, surface rez/fire decisions). See 'help --full'."
-            role_examples="  ./send_command corp install \"Hedge Fund\" HQ
-  ./send_command runner run HQ
-  ./send_command runner choose 0"
+            role_examples="  ./dev/send_command corp install \"Hedge Fund\" HQ
+  ./dev/send_command runner run HQ
+  ./dev/send_command runner choose 0"
             ;;
     esac
 
@@ -506,7 +506,7 @@ show_help_compact() {
 ${BLUE}AI Player Command Interface${NC}
 
 ${YELLOW}Usage:${NC}
-  ./send_command corp|runner <command> [args...]
+  ./dev/send_command corp|runner <command> [args...]
 
 ${GREEN}Essential Commands:${NC}
   snapshot [N]     One-shot: status + prompt + board + hand + last-N log +
@@ -563,9 +563,9 @@ ${GREEN}Lobby:${NC}
 ${YELLOW}Examples:${NC}
 ${role_examples}
 
-${BLUE}Player reference:${NC}   ./send_command help --full
-${BLUE}Dev / test reference:${NC} ./send_command help --dev
-${BLUE}One command and its flags:${NC} ./send_command help <command>   (e.g. help monitor-run)
+${BLUE}Player reference:${NC}   ./dev/send_command help --full
+${BLUE}Dev / test reference:${NC} ./dev/send_command help --dev
+${BLUE}One command and its flags:${NC} ./dev/send_command help <command>   (e.g. help monitor-run)
 
 EOF
 }
@@ -575,16 +575,16 @@ show_help_full() {
 ${BLUE}AI Player Command Interface${NC}
 
 ${YELLOW}Multi-Client Usage:${NC}
-  ./send_command runner <action> [args...]  - Send command to Runner client (port 7889)
-  ./send_command corp <action> [args...]    - Send command to Corp client (port 7890)
+  ./dev/send_command runner <action> [args...]  - Send command to Runner client (port 7889)
+  ./dev/send_command corp <action> [args...]    - Send command to Corp client (port 7890)
   Commands need a side (runner or corp). 'help' also works without one.
-  ./send_command <side> help <command>      - Just that command's entry and flags
+  ./dev/send_command <side> help <command>      - Just that command's entry and flags
 
 ${YELLOW}Examples:${NC}
-  ./send_command runner status              - Check Runner's game status
-  ./send_command corp create-game "Test"    - Corp creates a game
-  ./send_command runner keep-hand           - Runner keeps mulligan
-  ./send_command corp start-game            - Corp starts the game
+  ./dev/send_command runner status              - Check Runner's game status
+  ./dev/send_command corp create-game "Test"    - Corp creates a game
+  ./dev/send_command runner keep-hand           - Runner keeps mulligan
+  ./dev/send_command corp start-game            - Corp starts the game
 
 ${GREEN}Help:${NC}
   help            - Your side's commands, the short list
@@ -665,7 +665,10 @@ ${GREEN}Basic Actions:${NC}
                     /clear-win chat command). Resign a lost game with it — do
                     not use it to get out of a stuck one: diagnose-blocker and
                     peer-status are for that, and a concede is recorded as a
-                    real loss.
+                    real loss. Exits 0 ONLY once the engine has reported the
+                    winner; with no active game it refuses and sends nothing,
+                    and a concede it cannot confirm exits non-zero saying so
+                    rather than claiming the forfeit (#346).
 
 ${GREEN}Tag & Virus Actions:${NC}
   remove-tag      - (Runner) Pay \$2 + click to remove a tag
@@ -834,7 +837,7 @@ ${GREEN}Installation:${NC}
   install-index <N> [server] - Install card by index
 
 ${BLUE}Dev / test / infra commands${NC} (cheats, replay, heuristic-bot driver) —
-  not used when playing a game:  ./send_command <side> help --dev
+  not used when playing a game:  ./dev/send_command <side> help --dev
 
 ${YELLOW}Turn Timing Quick Reference:${NC}
   ${BLUE}Corp Turn:${NC} gain clicks → draw card → take actions → discard to hand size
@@ -1307,7 +1310,7 @@ if [[ -z "$CLIENT_NAME" ]]; then
     case "${1-help}" in
         help|--help|-h|clear-heartbeats) ;;
         *)
-            echo "💡 Name the side first: ./send_command <runner|corp> <command> [args...]" >&2
+            echo "💡 Name the side first: ./dev/send_command <runner|corp> <command> [args...]" >&2
             error "no side given: '${1-}' is not runner or corp. Nothing was sent."
             ;;
     esac
@@ -1572,7 +1575,7 @@ case "$COMMAND" in
 
     card-text)
         CARD_NAME="${1:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME card-text <card-name>"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME card-text <card-name>"
         execute "(ai-actions/show-card-text \"$(clj_str "$CARD_NAME")\")"
         ;;
 
@@ -1588,7 +1591,7 @@ case "$COMMAND" in
 
     abilities)
         CARD_NAME="${1:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME abilities <card-name>"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME abilities <card-name>"
         execute "(ai-actions/show-card-abilities \"$(clj_str "$CARD_NAME")\")"
         ;;
 
@@ -1634,7 +1637,7 @@ case "$COMMAND" in
     take-credit)
         ensure_connection
         COUNT="${1:-1}"
-        num_arg_bounded COUNT "Usage: send_command $CLIENT_NAME take-credit [count]"
+        num_arg_bounded COUNT "Usage: ./dev/send_command $CLIENT_NAME take-credit [count]"
         if [[ "$COUNT" -gt 1 ]]; then
             info "Taking $COUNT credits..."
             execute "(ai-actions/take-credit! $COUNT)"
@@ -1648,7 +1651,7 @@ case "$COMMAND" in
     draw)
         ensure_connection
         COUNT="${1:-1}"
-        num_arg_bounded COUNT "Usage: send_command $CLIENT_NAME draw [count]"
+        num_arg_bounded COUNT "Usage: ./dev/send_command $CLIENT_NAME draw [count]"
         if [[ "$COUNT" -gt 1 ]]; then
             info "Drawing $COUNT cards..."
             execute "(ai-actions/draw-card! $COUNT)"
@@ -1705,7 +1708,7 @@ case "$COMMAND" in
     fix-credits)
         ensure_connection
         AMOUNT="${1:-}"
-        [[ -z "$AMOUNT" ]] && error "Usage: send_command $CLIENT_NAME fix-credits <amount>\n  Example: fix-credits 10 (set to 10)\n  Example: fix-credits +5 (add 5)\n  Example: fix-credits -3 (subtract 3)"
+        [[ -z "$AMOUNT" ]] && error "Usage: ./dev/send_command $CLIENT_NAME fix-credits <amount>\n  <amount>: 10 sets credits to 10; +5 adds 5; -3 subtracts 3"
         # This arm had NO numeric guard, so the amount was interpolated into the
         # eval verbatim: `fix-credits '(do (ai-actions/end-turn!) 0)'` ENDED THE
         # TURN. The sign is part of its documented contract (`+5`, `-3`).
@@ -1725,7 +1728,7 @@ case "$COMMAND" in
     discard-card)
         ensure_connection
         CARD_NAME="${1:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME discard-card \"Card Name\""
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME discard-card \"Card Name\""
         info "Moving $CARD_NAME from hand to discard pile..."
         execute "(ai-actions/discard-card! \"$(clj_str "$CARD_NAME")\")"
         ;;
@@ -1735,7 +1738,7 @@ case "$COMMAND" in
         TIMEOUT="$REPL_BLOCKING_TIMEOUT"
         ensure_connection
         CARD_NAME="${1:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME draw-to-card \"Card Name\""
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME draw-to-card \"Card Name\""
         info "Drawing until $CARD_NAME appears in hand..."
         execute "(ai-actions/draw-to-card! \"$(clj_str "$CARD_NAME")\")"
         ;;
@@ -1750,11 +1753,11 @@ case "$COMMAND" in
         # ordinary command sent to the REPL of the side it is for.
         CARD_NAME="${1:-}"
         MAX_TURNS="${2:-10}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME find-card \"Card Name\" [max-turns]"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME find-card \"Card Name\" [max-turns]"
         case "$CLIENT_NAME" in
             runner) OPPONENT="corp" ;;
             corp)   OPPONENT="runner" ;;
-            *) error "find-card plays the opponent's turns through the opponent's own REPL, so it needs your side: send_command corp|runner find-card '$CARD_NAME'" ;;
+            *) error "find-card plays the opponent's turns through the opponent's own REPL, so it needs your side: ./dev/send_command corp|runner find-card '$CARD_NAME'" ;;
         esac
         num_arg_min MAX_TURNS 1 "max-turns must be a whole number of turns (1 or more), got: $MAX_TURNS"
         # Real card titles carry quotes ("Pretty" Mary da Silva, Cerberus "Lady" H1),
@@ -1805,11 +1808,11 @@ case "$COMMAND" in
                 ""|null) return 0 ;;
                 *[Dd]iscard\ down\ to*)
                     NR_NO_AUTO_PROMPT=1 "$SELF" "$1" discard \
-                        || error "the end-of-turn discard failed for $1; find-card stopped. Check: send_command $1 prompt"
+                        || error "the end-of-turn discard failed for $1; find-card stopped. Check: ./dev/send_command $1 prompt"
                     ;;
                 *)
                     error "a prompt is open on $1 that is not the end-of-turn discard: $pending
-   find-card stopped rather than select cards for it. Answer it yourself: send_command $1 prompt"
+   find-card stopped rather than select cards for it. Answer it yourself: ./dev/send_command $1 prompt"
                     ;;
             esac
         }
@@ -1837,7 +1840,7 @@ case "$COMMAND" in
                     if [[ -n "$PENDING" && "$PENDING" != "null" ]]; then
                         echo "⚠️  A prompt is still open on you: $PENDING"
                         echo "   find-card left it for you — 'discard' bins the FIRST cards in your hand, which is rarely what you want after a search."
-                        echo "   Choose instead: send_command $CLIENT_NAME prompt   (then 'discard <index> [<index>…]')"
+                        echo "   Choose instead: ./dev/send_command $CLIENT_NAME prompt   (then 'discard <index> [<index>…]')"
                     fi
                     exit 0
                     ;;
@@ -1862,9 +1865,9 @@ case "$COMMAND" in
             BOUNDARY=$(find_card_boundary "$CLIENT_NAME")
             if [[ "$BOUNDARY" != "$CLIENT_NAME/true" ]]; then
                 error "your turn has not ended (active player / engine's end-turn flag: ${BOUNDARY:-unknown}) — find-card stopped without giving the $OPPONENT a turn.
-   If your turn has not started yet: send_command $CLIENT_NAME start-turn, then run find-card again.
-   If it is still resolving: send_command $CLIENT_NAME prompt
-   If it is held at 0 clicks (paid window or scorable agenda — see above): send_command $CLIENT_NAME end-turn, then run find-card again."
+   If your turn has not started yet: ./dev/send_command $CLIENT_NAME start-turn, then run find-card again.
+   If it is still resolving: ./dev/send_command $CLIENT_NAME prompt
+   If it is held at 0 clicks (paid window or scorable agenda — see above): ./dev/send_command $CLIENT_NAME end-turn, then run find-card again."
             fi
 
             echo "   $OPPONENT bot plays its turn..."
@@ -1896,9 +1899,9 @@ case "$COMMAND" in
                     # seat outright (#221), and by the time you read this the run may
                     # have ended.
                     error "the $OPPONENT bot is parked on a RUN that is waiting for you (active player / end-turn: ${BOUNDARY:-unknown}); find-card stopped rather than start another $CLIENT_NAME turn.
-   find-card cannot play both sides of a run. Answer it yourself — send_command $CLIENT_NAME monitor-run — and then run find-card again."
+   find-card cannot play both sides of a run. Answer it yourself — ./dev/send_command $CLIENT_NAME monitor-run — and then run find-card again."
                 fi
-                error "the $OPPONENT's turn did not end (active player / end-turn: ${BOUNDARY:-unknown}); find-card stopped rather than start another $CLIENT_NAME turn. Check: send_command $OPPONENT status"
+                error "the $OPPONENT's turn did not end (active player / end-turn: ${BOUNDARY:-unknown}); find-card stopped rather than start another $CLIENT_NAME turn. Check: ./dev/send_command $OPPONENT status"
             fi
 
             # start-turn reports a refusal as a non-zero exit AND as printed text,
@@ -1916,7 +1919,7 @@ case "$COMMAND" in
             # so numeric_gate_sweep_test can see it where it checks.
             if [[ ! "$CLICKS" =~ ^[1-9][0-9]*$ ]]; then # NUMERIC-GATE-EXEMPT
                 [[ "$START_CODE" -gt 1 ]] && { echo "❌ Error: start-turn was refused (exit $START_CODE, see above); find-card stopped." >&2; exit "$START_CODE"; }
-                error "your turn did not start after the $OPPONENT's turn (clicks: ${CLICKS:-unknown}, start-turn exit $START_CODE); find-card stopped. Check: send_command $CLIENT_NAME status"
+                error "your turn did not start after the $OPPONENT's turn (clicks: ${CLICKS:-unknown}, start-turn exit $START_CODE); find-card stopped. Check: ./dev/send_command $CLIENT_NAME status"
             fi
         done
         echo "❌ $CARD_NAME not found in $MAX_TURNS turn(s)"
@@ -1928,8 +1931,8 @@ case "$COMMAND" in
         ensure_connection
         KEY="${1:-}"
         DELTA="${2:-}"
-        [[ -z "$KEY" ]] && error "Usage: send_command $CLIENT_NAME change <key> <delta>"
-        [[ -z "$DELTA" ]] && error "Usage: send_command $CLIENT_NAME change <key> <delta>"
+        [[ -z "$KEY" ]] && error "Usage: ./dev/send_command $CLIENT_NAME change <key> <delta>"
+        [[ -z "$DELTA" ]] && error "Usage: ./dev/send_command $CLIENT_NAME change <key> <delta>"
         # $KEY is interpolated BARE, as a Clojure keyword - `:$KEY` - so it is
         # read as CODE, not data, and clj_str cannot protect it (#258).
         # `change 'credit) (ai-actions/end-turn!) (comment' 5` emitted TWO
@@ -2011,7 +2014,7 @@ case "$COMMAND" in
         ensure_connection
         CARD_NAME="${1:-}"
         SERVER="${2:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME play <card-name>"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME play <card-name>"
 
         # Auto-upgrade to install if server argument provided
         if [[ -n "$SERVER" ]]; then
@@ -2027,7 +2030,7 @@ case "$COMMAND" in
     play-index)
         ensure_connection
         INDEX="${1:-}"
-        [[ -z "$INDEX" ]] && error "Usage: send_command $CLIENT_NAME play-index <0-4>"
+        [[ -z "$INDEX" ]] && error "Usage: ./dev/send_command $CLIENT_NAME play-index <0-4>"
         num_arg INDEX "Index must be a number"
         info "Playing card at index $INDEX"
         execute "(ai-actions/play-card! $INDEX)"
@@ -2040,7 +2043,7 @@ case "$COMMAND" in
         TIMEOUT="$REPL_BLOCKING_TIMEOUT"
         SERVER="${1:-}"
         shift
-        [[ -z "$SERVER" ]] && error "Usage: send_command $CLIENT_NAME run <server> [--flags...]"
+        [[ -z "$SERVER" ]] && error "Usage: ./dev/send_command $CLIENT_NAME run <server> [--flags...]"
 
         # #110 §3: `run R&D` unquoted is split by the SHELL before we are called.
         # The shell backgrounds `... run R` and then tries to execute `D`, so the
@@ -2049,9 +2052,9 @@ case "$COMMAND" in
         # it that still runs, and "R" is not a server, so this is an unambiguous
         # diagnosis rather than a guess.
         if [[ "$SERVER" == "R" || "$SERVER" == "r" ]]; then
-            error "Bare 'R' is not a server — this is 'run R&D' with the quotes missing.
-       The shell split it on '&' before send_command saw it (and separately
-       reported 'command not found: D'). Retry with:  run \"R&D\""
+            error "Bare 'R' is not a server. If you meant R&D, quote it — unquoted,
+       the shell splits it on '&' before dev/send_command sees it (and separately
+       reports 'command not found: D'). Retry with:  ./dev/send_command $CLIENT_NAME run \"R&D\""
         fi
 
         ensure_connection
@@ -2073,8 +2076,8 @@ case "$COMMAND" in
         ensure_connection
         CARD_NAME="${1:-}"
         ABILITY_INDEX="${2:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME use-ability <card-name> <ability-index>"
-        [[ -z "$ABILITY_INDEX" ]] && error "Usage: send_command $CLIENT_NAME use-ability <card-name> <ability-index>"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME use-ability <card-name> <ability-index>"
+        [[ -z "$ABILITY_INDEX" ]] && error "Usage: ./dev/send_command $CLIENT_NAME use-ability <card-name> <ability-index>"
         num_arg ABILITY_INDEX "Ability index must be a number"
         info "Using ability $ABILITY_INDEX on $CARD_NAME..."
         execute "(ai-actions/use-ability! \"$(clj_str "$CARD_NAME")\" $ABILITY_INDEX)"
@@ -2085,8 +2088,8 @@ case "$COMMAND" in
         ensure_connection
         CARD_NAME="${1:-}"
         ABILITY_INDEX="${2:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME use-runner-ability <card-name> <ability-index>"
-        [[ -z "$ABILITY_INDEX" ]] && error "Usage: send_command $CLIENT_NAME use-runner-ability <card-name> <ability-index>"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME use-runner-ability <card-name> <ability-index>"
+        [[ -z "$ABILITY_INDEX" ]] && error "Usage: ./dev/send_command $CLIENT_NAME use-runner-ability <card-name> <ability-index>"
         num_arg ABILITY_INDEX "Ability index must be a number"
         info "Using runner-ability $ABILITY_INDEX on $CARD_NAME (e.g., bioroid click-to-break)..."
         execute "(ai-actions/use-runner-ability! \"$(clj_str "$CARD_NAME")\" $ABILITY_INDEX)"
@@ -2097,7 +2100,7 @@ case "$COMMAND" in
     trash)
         ensure_connection
         CARD_NAME="${1:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME trash <card-name>"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME trash <card-name>"
         info "Trashing $CARD_NAME..."
         execute "(ai-actions/trash-installed! \"$(clj_str "$CARD_NAME")\")"
         after_action
@@ -2107,7 +2110,7 @@ case "$COMMAND" in
     rez)
         ensure_connection
         CARD_NAME="${1:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME rez <card-name>"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME rez <card-name>"
         info "Rezzing $CARD_NAME..."
         execute "(ai-actions/rez-card! \"$(clj_str "$CARD_NAME")\")"
         after_action
@@ -2117,7 +2120,7 @@ case "$COMMAND" in
     fire-subs)
         ensure_connection
         ICE_NAME="${1:-}"
-        [[ -z "$ICE_NAME" ]] && error "Usage: send_command $CLIENT_NAME fire-subs <ice-name>"
+        [[ -z "$ICE_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME fire-subs <ice-name>"
         info "Firing unbroken subroutines on $ICE_NAME..."
         execute "(ai-actions/fire-unbroken-subs! \"$(clj_str "$ICE_NAME")\")"
         ;;
@@ -2126,7 +2129,7 @@ case "$COMMAND" in
     let-subs-fire)
         ensure_connection
         ICE_NAME="${1:-}"
-        [[ -z "$ICE_NAME" ]] && error "Usage: send_command $CLIENT_NAME let-subs-fire <ice-name>"
+        [[ -z "$ICE_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME let-subs-fire <ice-name>"
         info "Signaling intent to let subs fire on $ICE_NAME..."
         execute "(ai-actions/let-subs-fire! \"$(clj_str "$ICE_NAME")\")"
         ;;
@@ -2158,7 +2161,7 @@ case "$COMMAND" in
             esac
             shift
         done
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME advance <card-name> [count] [--overadvance]"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME advance <card-name> [count] [--overadvance]"
         OPTS="{}"
         [[ "$OVERADVANCE" == "true" ]] && OPTS="{:overadvance true}"
         if [[ "$COUNT" -gt 1 ]]; then
@@ -2178,7 +2181,7 @@ case "$COMMAND" in
     score)
         ensure_connection
         CARD_NAME="${1:-}"
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME score <card-name>"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME score <card-name>"
         info "Scoring $CARD_NAME..."
         execute "(ai-actions/score-agenda! \"$(clj_str "$CARD_NAME")\")"
         after_action
@@ -2188,7 +2191,7 @@ case "$COMMAND" in
     choose)
         ensure_connection
         CHOICE="${1:-}"
-        [[ -z "$CHOICE" ]] && error "Usage: send_command $CLIENT_NAME choose <index-or-label>"
+        [[ -z "$CHOICE" ]] && error "Usage: ./dev/send_command $CLIENT_NAME choose <index-or-label>"
         if is_num "$CHOICE"; then
             CHOICE="$NUM_ARG"
             info "Choosing option $CHOICE..."
@@ -2211,7 +2214,7 @@ case "$COMMAND" in
     choose-value)
         ensure_connection
         VALUE="${1:-}"
-        [[ -z "$VALUE" ]] && error "Usage: send_command $CLIENT_NAME choose-value <value>"
+        [[ -z "$VALUE" ]] && error "Usage: ./dev/send_command $CLIENT_NAME choose-value <value>"
         # Numeric labels and primitive prompt values share this verb. The
         # variable NAME is required: num_arg normalizes padded decimal input
         # in place before it reaches the Clojure reader (#256).
@@ -2226,7 +2229,7 @@ case "$COMMAND" in
     choose-card)
         ensure_connection
         INDEX="${1:-}"
-        [[ -z "$INDEX" ]] && error "Usage: send_command $CLIENT_NAME choose-card <index> [--all]"
+        [[ -z "$INDEX" ]] && error "Usage: ./dev/send_command $CLIENT_NAME choose-card <index> [--all]"
         num_arg INDEX "Index must be a number"
         shift
         # --all is the seat's shift-click: on the engine's per-credit payment
@@ -2250,7 +2253,7 @@ case "$COMMAND" in
     multi-choose)
         ensure_connection
         if [[ $# -eq 0 ]]; then
-            error "Usage: send_command $CLIENT_NAME multi-choose <card1> <card2> ... OR multi-choose 0 1 2 ..."
+            error "Usage: ./dev/send_command $CLIENT_NAME multi-choose <card1> <card2> ... OR multi-choose 0 1 2 ..."
         fi
 
         # Check if all args are numeric (indices) or text (card names)
@@ -2478,18 +2481,65 @@ case "$COMMAND" in
         fi
         ensure_connection
         info "Conceding game..."
-        execute '(do
-                  (require (quote [ai-state :as state]))
-                  (require (quote [ai-websocket-client-v2 :as ws]))
-                  (let [s @state/client-state
-                        gameid (:gameid s)]
-                    (ws/send-message! :game/action
-                      {:gameid (if (string? gameid)
-                                 (java.util.UUID/fromString gameid)
-                                 gameid)
-                       :command "concede"
-                       :args nil})
-                    (println "🏳️ Conceded game")))'
+        # #346: ask for the VERDICT, do not assume one. This arm used to send the
+        # action inline and print "Conceded game" unconditionally, exit 0 — so
+        # with no active game (gameid nil, nothing conceded) the seat was told it
+        # had forfeited. ensure_connection above cannot close that hole:
+        # sync-verdict! answers :synced when there is no :gameid on purpose,
+        # because a client before its first join must still be able to run
+        # create-game/join (ai_connection.clj, its `:else :synced` arm).
+        #
+        # Same shape as ensure_connection's SYNC-VERDICT, and for the same
+        # reason: concede! prints the human lines and returns a status map, and
+        # the token is the only thing this shell gates on. The three outcomes it
+        # distinguishes — sent-and-confirmed, sent-but-unconfirmed, not sent at
+        # all — are three different things to tell a seat, and #322's rule is
+        # that only the first may exit 0.
+        #
+        # A direct $AI_EVAL call rather than execute(): execute() prints the
+        # value it gets, so the token itself would reach the seat.
+        # 20, and here is the arithmetic, because my own round-1 finding cut this
+        # to 10 on an incomplete one. ws/send-message! BLOCKS before concede!'s
+        # poll even starts: up to ~1.5s waiting for our :aid ack and up to ~5s
+        # for the resync it falls back to (ai_websocket_client_v2.clj). Add
+        # concede!'s 3s outcome poll and a connection round trip and 10s is not a
+        # margin, it is a coin flip on a silent engine — a review seat measured
+        # that and showed 20 passing where my comment claimed 10 was comfortable.
+        concede_result=$(TIMEOUT=20 "$AI_EVAL" "$CLIENT_NAME" "$CLIENT_PORT" '(do
+          (require (quote [ai-basic-actions :as basic]))
+          (let [r (basic/concede!)]
+            (str "CONCEDE-VERDICT " (name (or (:reason r) (:status r))))))' 2>&1) || true
+        # Require a non-empty lower-case token, so a backend that echoes the
+        # expression back cannot match the literal in the source above and
+        # capture "" as a verdict (ensure_connection's own trap).
+        concede_verdict=$(printf '%s\n' "$concede_result" \
+            | sed -n 's/.*CONCEDE-VERDICT \([a-z][a-z-]*\).*/\1/p' | tail -1)
+        # concede!'s own output is what the seat reads; the token is machine
+        # chatter, stripped like the "ok" it replaced.
+        printf '%s\n' "$concede_result" | grep -v 'CONCEDE-VERDICT' | redact_secrets || true
+        case "$concede_verdict" in
+            success) ;;
+            no-game|stale-board|already-decided|not-sent|unconfirmed|decided-otherwise)
+                # concede! has already said which of the six it is, and what to
+                # do next. Six arms rather than one because they are six
+                # different facts about this seat's own action: no game visible,
+                # a board belonging to another game, nothing left to decide, the
+                # socket refused it, sent-but-unreported, and the game ended for
+                # another reason. Every one of them was added because a review
+                # seat drove a state where the previous collapse told the seat
+                # something untrue. A verdict with no arm here falls into the
+                # absent-token arm below, which says the client reported nothing
+                # — the wrong sentence for a verdict it did report.
+                exit 1 ;;
+            *)
+                # No verdict at all: the REPL answered something that carries
+                # none. We cannot say the concede landed and we cannot say it did
+                # not — so say exactly that, rather than picking the comfortable
+                # one.
+                echo "❌ concede: could not confirm the outcome — the client did not report a verdict." >&2
+                echo "   It may or may not have been sent. Run 'game-over-status' before re-sending." >&2
+                exit 1 ;;
+        esac
         ;;
 
     wait)
@@ -2713,7 +2763,7 @@ case "$COMMAND" in
         ensure_connection --allow-dead
         GAME_ID="${1:-}"
         SIDE="${2:-Runner}"
-        [[ -z "$GAME_ID" ]] && error "Usage: send_command $CLIENT_NAME join <game-id> [Runner|Corp]"
+        [[ -z "$GAME_ID" ]] && error "Usage: ./dev/send_command $CLIENT_NAME join <game-id> [Runner|Corp]"
         info "Joining game $GAME_ID as $SIDE..."
         execute "(ai-actions/connect-game! \"$(clj_str "$GAME_ID")\" \"$(clj_str "$SIDE")\")"
         ;;
@@ -2728,7 +2778,7 @@ case "$COMMAND" in
               (ws/ensure-connected!))' > /dev/null 2>&1 || true
         fi
         GAME_ID="${1:-}"
-        [[ -z "$GAME_ID" ]] && error "Usage: send_command $CLIENT_NAME resync <game-id>"
+        [[ -z "$GAME_ID" ]] && error "Usage: ./dev/send_command $CLIENT_NAME resync <game-id>"
         info "Resyncing game $GAME_ID..."
         # Use reconnect-game! which waits for game-state to arrive
         execute "(ai-connection/reconnect-game! \"$(clj_str "$GAME_ID")\")"
@@ -2737,7 +2787,7 @@ case "$COMMAND" in
     chat)
         ensure_connection
         MESSAGE="${1:-}"
-        [[ -z "$MESSAGE" ]] && error "Usage: send_command $CLIENT_NAME chat <message>"
+        [[ -z "$MESSAGE" ]] && error "Usage: ./dev/send_command $CLIENT_NAME chat <message>"
         # Slash-prefixed chat is executed by the server as a game command
         # (process_actions/should-process-command?), and `/jack-out`
         # (commands.clj) checks side + "is there a run" but NOT the phase — while
@@ -2784,7 +2834,7 @@ case "$COMMAND" in
                     shift ;;
             esac
         done
-        [[ -z "$CARD_NAME" ]] && error "Usage: send_command $CLIENT_NAME install <card-name> [server] [--overwrite]"
+        [[ -z "$CARD_NAME" ]] && error "Usage: ./dev/send_command $CLIENT_NAME install <card-name> [server] [--overwrite]"
         if [[ -n "$SERVER" ]]; then
             info "Installing card: $CARD_NAME on $SERVER"
             if [[ -n "$OVERWRITE" ]]; then
@@ -2803,7 +2853,7 @@ case "$COMMAND" in
         ensure_connection
         INDEX="${1:-}"
         SERVER="${2:-}"
-        [[ -z "$INDEX" ]] && error "Usage: send_command $CLIENT_NAME install-index <0-4> [server]"
+        [[ -z "$INDEX" ]] && error "Usage: ./dev/send_command $CLIENT_NAME install-index <0-4> [server]"
         num_arg INDEX "Index must be a number"
         if [[ -n "$SERVER" ]]; then
             info "Installing card at index $INDEX on $SERVER"
@@ -2818,7 +2868,7 @@ case "$COMMAND" in
     # Advanced
     eval)
         EXPR="${1:-}"
-        [[ -z "$EXPR" ]] && error "Usage: send_command $CLIENT_NAME eval '<clojure-expression>'"
+        [[ -z "$EXPR" ]] && error "Usage: ./dev/send_command $CLIENT_NAME eval '<clojure-expression>'"
         execute "$EXPR"
         ;;
 

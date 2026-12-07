@@ -493,7 +493,10 @@
       ;; Check if we're in a lobby but game hasn't started yet
       (cond
         ;; Game has ended - show winner / tie banner
-        (and gs (or (:winner gs) (and (:reason gs) (:end-time gs))))
+        ;; The inline copy of this test was blind to a tie on the wire
+        ;; (:end-time never arrives — see state/game-over?). One call, one
+        ;; definition; a private copy is how that defect survived.
+        (and gs (state/game-over? gs))
         (let [winner (:winner gs)
               winner-str (when winner (str/capitalize (name winner)))
               winning-user (:winning-user gs)
@@ -729,13 +732,27 @@
             ;; it). Hand size is public info, served as :hand-count.
             (let [hand-count (get-in gs [:runner :hand-count]
                                      (count (get-in gs [:runner :hand] [])))
-                  max-hand-size (get-in gs [:runner :hand-size-modification] 5)
+                  ;; #345: the engine sends :hand-size {:base :total} (the
+                  ;; HandSize record, game/core/player.clj:61), on the
+                  ;; serializer whitelist at game/core/diffs.clj:291. :total is
+                  ;; the MODIFIED limit. The key read here before was one the
+                  ;; engine never sends, so the limit was always the literal 5
+                  ;; and every modifier was ignored in both directions. Same
+                  ;; read as end-turn! (ai_basic_actions.clj:1552) and as the
+                  ;; discard path below.
+                  max-hand-size (get-in gs [:runner :hand-size :total] 5)
                   tags (get-in gs [:runner :tag :base] 0)]
               (println "Hand:" hand-count "cards")
               (when (pos? tags)
                 (println (str "🏷️  Tags: " tags)))
               (when (and (= "runner" my-side) (> hand-count max-hand-size))
-                (println "⚠️  Over hand size! Discard to" max-hand-size "at end of turn")))
+                ;; #345 r1/F4: names the LIMIT, not a discard target. A
+                ;; negative :hand-size :total (core damage) made the old
+                ;; sentence read "Discard to -1", an instruction no seat can
+                ;; follow, and it fires at hand-count 0 because 0 > -1. One
+                ;; sentence that is true at every value beats a branch for the
+                ;; values somebody pictured.
+                (println (str "⚠️  Over hand size! Max hand size is " max-hand-size))))
             (let [agenda-points (get-in gs [:runner :agenda-point] 0)
                   corp-scored (get-in gs [:corp :agenda-point] 0)
                   runner-stolen agenda-points
@@ -767,11 +784,26 @@
             (println "\n--- CORP ---")
             (println "Credits:" (state/corp-credits))
             (print-clicks-line "corp" (get-in gs [:corp :click]))
-            (let [hand-count (state/corp-hand-count)
-                  max-hand-size (get-in gs [:corp :hand-size-modification] 5)]
+            ;; Both numbers come from the SAME board. The count used to be a
+            ;; fresh (state/corp-hand-count) deref against a limit read from the
+            ;; gs bound at the top of this fn, so a board arriving between the
+            ;; two was compared with the other board's limit — a review seat
+            ;; drove 6 cards against a stale limit of 5 with both boards legal.
+            ;; The RUNNER section above already reads both from gs.
+            (let [hand-count (get-in gs [:corp :hand-count]
+                                     (count (get-in gs [:corp :hand] [])))
+                  ;; #345, as in the RUNNER section above: :hand-size :total
+                  ;; is the modified limit the engine actually sends.
+                  max-hand-size (get-in gs [:corp :hand-size :total] 5)]
               (println "Hand:" hand-count "cards")
               (when (and (= "corp" my-side) (> hand-count max-hand-size))
-                (println "⚠️  Over hand size! Discard to" max-hand-size "at end of turn")))
+                ;; #345 r1/F4: names the LIMIT, not a discard target. A
+                ;; negative :hand-size :total (core damage) made the old
+                ;; sentence read "Discard to -1", an instruction no seat can
+                ;; follow, and it fires at hand-count 0 because 0 > -1. One
+                ;; sentence that is true at every value beats a branch for the
+                ;; values somebody pictured.
+                (println (str "⚠️  Over hand size! Max hand size is " max-hand-size))))
             (let [agenda-points (get-in gs [:corp :agenda-point] 0)
                   runner-tags (get-in gs [:runner :tag :base] 0)]
               (println "Agenda Points:" agenda-points "/ 7")

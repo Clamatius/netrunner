@@ -387,12 +387,33 @@
 
 (defn game-over?
   "True when the game has ended. Canonical predicate shared by status, the
-   bot loops, and the `wait` wake logic. The engine signals game-over either
-   by setting :winner (a side won/conceded) or by setting both :reason and
-   :end-time (e.g. a tie or a timed-out match). Accepts an optional game-state
-   map; defaults to the current client game-state."
+   bot loops, the `wait` wake logic and sync-verdict!. Accepts an optional
+   game-state map; defaults to the current client game-state.
+
+   The engine signals game-over two ways: `win` sets :winner (a side won or
+   conceded) and `tie` sets :reason with NO winner (game/core/winning.clj:30,49
+   — the only two writers of a top-level :reason).
+
+   This used to read the tie as `(and (:reason gs) (:end-time gs))`, which is
+   true of the engine's own state and FALSE OF EVERY REAL TIE ON THE WIRE:
+   :end-time is not in the serializer's `state-keys`
+   (game/core/diffs.clj) and so never reaches a client, while :reason is. A
+   review seat drove it — WIRE after a tie carries {:reason \"Tie\"} and no
+   :end-time — and every one of this predicate's consumers therefore read a
+   TIED GAME AS STILL IN PROGRESS. The eight hand-written fixtures that
+   exercised the tie branch all carried :end-time, because they were built by
+   hand rather than through `strip-state`, so the suite agreed with the bug.
+
+   Correcting it here rather than in a second predicate is deliberate: a
+   private copy is how the defect survived (#346's concede! was about to ship a
+   third definition). The consumers all change for a tie, and all of them in the
+   right direction: a tied game now refuses actions through
+   ensure_connection's verdict gate, wakes a `wait`, and stops a bot loop.
+   The exit, if this is ever wrong: a consumer that must treat a tie as live
+   would need its own predicate and a reason written beside it — not a
+   narrowing here."
   ([] (game-over? (get-game-state)))
-  ([gs] (boolean (or (:winner gs) (and (:reason gs) (:end-time gs))))))
+  ([gs] (boolean (or (:winner gs) (:reason gs)))))
 
 (defn mark-lobby-gone!
   "Record that the server closed our lobby out from under us (#93). The server

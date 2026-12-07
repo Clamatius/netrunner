@@ -481,7 +481,7 @@
     ;; what `status` will report. Third draft; the first two were both MAJOR.
     ;;
     ;; Draft 1 said bare 'resync'. `resync` requires a game-id ("Usage:
-    ;; send_command <side> resync <game-id>") and a client with no game state is
+    ;; ./dev/send_command <side> resync <game-id>") and a client with no game state is
     ;; exactly the client that does not know one, so a seat following it got a
     ;; usage error.
     ;;
@@ -1680,7 +1680,7 @@
       (do
         (println (format "❌ ERROR: You still have %d click(s) remaining!" clicks))
         (println "   Use all clicks before ending turn, or use --force flag")
-        (println "   Example: send_command <side> end-turn --force")
+        (println "   Example: ./dev/send_command <side> end-turn --force")
         (core/with-cursor {:status :error :clicks-remaining clicks}))
 
       ;; FORCE: burn remaining clicks as credits first
@@ -2322,6 +2322,247 @@
                   (println "   Check 'status' before re-sending.")
                   (core/with-cursor {:status :error :reason :unconfirmed :tags-before tags}))))))))
     (core/with-cursor {:status :error :reason "Failed to start turn"})))
+
+(defn concede!
+  "Forfeit the game: the opponent is awarded the win with reason \"Concede\"
+   (game/core/winning.clj:67-72). Irreversible from one seat — the engine's only
+   reversal is the chat command /clear-win, which fires only when BOTH sides
+   have sent it (commands.clj:508, winning.clj:78).
+
+   Returns {:status :success} only when the engine recorded THIS seat's forfeit,
+   and {:status :error :reason <one of>} otherwise:
+
+     :no-game           no gameid, or nothing that is a board
+     :stale-board       the cached board belongs to a different game than the
+                        one this seat would send to
+     :already-decided   the game is over already (a winner, or a tie)
+     :not-sent          the socket would not take the action
+     :unconfirmed       sent, and the engine reported no outcome in time
+     :decided-otherwise the game ended, but not by this seat's concede
+
+   #346 was one unconditional \"🏳️ Conceded game\", exit 0, covering all six.
+
+   Every test below delegates to an authority rather than asking the question
+   again, because three review rounds showed that each question I answered with
+   a fresh predicate was wrong in a state I had not pictured:
+
+   - \"is there a game\" → `state/board?` (#142: truthiness is not enough, a
+     diff vector is truthy and is not a board).
+   - \"is it the game I am sending to\" → the board's own :gameid, compared BY
+     STRING. The client's is a UUID and the board's arrives through JSON as a
+     string (the house comparison at ai_websocket_client_v2.clj:193); under `=`
+     this test never holds and every real concede would time out. This one test
+     replaces a `:started`-is-false check on :lobby-state, which a seat showed is
+     DEAD on the wire: no server arm writes :started false — `lobby-summary`
+     uses select-non-nil-keys, so an unstarted lobby simply has no :started key.
+     It is the same test the confirmation needs, applied before the send.
+   - \"is it over\" → `state/game-over?`, corrected in this change to read a tie
+     the way the wire actually carries one. The first draft asked `(:winner gs)`,
+     which a TIE never sets, and a seat drove a concede overwriting a recorded
+     tie into a Runner win: round 2's CRITICAL.
+   - \"did my action go out\" → `ws/send-message!`'s own return (:confirmed /
+     :unconfirmed / **false** when the socket refused it).
+
+   The success SENTENCE reports what the engine says and that the send went out;
+   it claims no causation, because an opponent can win inside the same window and
+   the engine's `win` then no-ops ours. The VERDICT is stricter than the
+   sentence: :success needs the recorded reason to be \"Concede\" AND the winner
+   to be the other side, because the opponent conceding inside the window records
+   reason \"Concede\" with THIS seat as winner — a reason-only test would report
+   that this seat forfeited a game it won.
+
+   Known limit, not closable from here: `win` is guarded only by :winner, which a
+   tie never sets, so a concede the SERVER processes after a tie still replaces
+   the result however correct this client is. Refusing before the send narrows it
+   to one round trip; closing it needs a refusal on the game thread."
+  []
+  (let [client-state @state/client-state
+        gameid (:gameid client-state)
+        gs (:game-state client-state)
+        board-gameid (:gameid gs)]
+    (cond
+      ;; One refusal for every \"nothing to act in\" state, and ONE sentence.
+      ;; `status` is the surface that already names the right next step for each
+      ;; of them, including the lobby lines for a client with no game at all.
+      ;; Naming a recovery here would have to be right about WHICH state this is,
+      ;; and that is the branch #323 says not to write. The sentence deliberately
+      ;; does not say \"there is nothing to concede\": a started game whose board
+      ;; was cleared by a socket close reaches this arm too, and there IS a game
+      ;; there — this seat just cannot see it.
+      (or (nil? gameid) (not (state/board? gs)))
+      (do
+        (println "⛔ Refusing concede: this seat cannot see a game to concede. Nothing was sent.")
+        ;; `status` is the one surface that enumerates the lobby states, and it
+        ;; is still the right place to look — but it does not always carry a next
+        ;; step (an advisor pass drove a left-but-cached finished game, where it
+        ;; prints the old result and nothing else), so this says look, not
+        ;; "and what to do about it".
+        (println "   'status' is where to look at what this seat does hold.")
+        (core/with-cursor {:status :error :reason :no-game}))
+
+      ;; STALE BOARD. `leave-game!` keeps :game-state on purpose and the
+      ;; :lobby/state handler swaps :gameid underneath it, so a seat that joins
+      ;; any later lobby holds the PREVIOUS game's board under the new id. A seat
+      ;; drove both harms: a concede sent into a lobby the engine holds no state
+      ;; for, and an \"already over\" refusal quoting a game this seat is not in.
+      (and board-gameid (not= (str board-gameid) (str gameid)))
+      (do
+        (println "⛔ Refusing concede: the cached board belongs to a different game than this seat's. Nothing was sent.")
+        ;; NOT "'status' resyncs". Both seats drove this: sync-verdict! has no
+        ;; gameid-mismatch arm, so a stale board answers :synced (or :game-over,
+        ;; which --allow-decided lets through) and `status` prints the OLD game's
+        ;; board, banner and all. A hint that names a recovery which does not
+        ;; happen sends the seat round the same loop. This board is replaced when
+        ;; the new lobby's game starts, and that is all this arm can truthfully
+        ;; say.
+        ;; NOT "'status' says where this seat stands" either. An advisor pass
+        ;; drove it: with a FINISHED game A cached under unstarted lobby B's id,
+        ;; `status` prints A's GAME OVER banner and never mentions B. What is
+        ;; true of this state with no further claim is that the cached board
+        ;; stays until this lobby's own game starts.
+        (println "   This cached board stays until this lobby's game starts; nothing this seat can run replaces it sooner.")
+        (core/with-cursor {:status :error :reason :stale-board}))
+
+      ;; ALREADY DECIDED, winner or tie. Sending here is a no-op the engine logs
+      ;; anyway (winning.clj logs the concede line before `win` drops it), and
+      ;; dev/orchestrator/extract-results.sh scrapes that line — so a pointless
+      ;; concede into a finished game can rewrite how the match is recorded.
+      ;; `(name (:winner gs))` is NOT safe here: a tie has no winner.
+      (state/game-over? gs)
+      (do
+        (println (format "⛔ Refusing concede: this game is already over (%s). Nothing was sent."
+                         (let [w (:winner gs) r (:reason gs)]
+                           (cond
+                             (and w r) (format "%s wins, reason: %s" (name w) r)
+                             w (str (name w) " wins")
+                             :else (str "reason: " r)))))
+        (println "   'game-over-status' prints the result.")
+        (core/with-cursor {:status :error :reason :already-decided}))
+
+      :else
+      (let [sent (ws/send-message! :game/action
+                                   {:gameid (if (string? gameid)
+                                              (java.util.UUID/fromString gameid)
+                                              gameid)
+                                    :command "concede"
+                                    :args nil})
+            ;; AFTER the send, not before it. ws/send-message! blocks on its own
+            ;; :aid ack and the resync it falls back to (~6.5s worst case), so a
+            ;; deadline set in this let's first binding could be spent before the
+            ;; outcome poll ran at all — a seat reproduced that with a delayed
+            ;; send, and it falsified the very arithmetic I used to justify the
+            ;; shell's TIMEOUT. The budget is for waiting on the ENGINE's
+            ;; outcome, so it starts when the waiting does.
+            deadline (+ (System/currentTimeMillis) core/action-timeout)]
+        (if (false? sent)
+          ;; `false` is send-message!'s \"the socket would not take it\". Not a
+          ;; timeout and not an unconfirmed send: nothing went out, so neither
+          ;; the claim nor the recovery for :unconfirmed applies.
+          (do
+            (println "❌ concede was NOT sent: the socket would not take it (the reconnect is exhausted).")
+            ;; "attempts", not "re-establishes": `connect` reports success
+            ;; without checking the result, and it dials the hard-coded base URL
+            ;; whatever AI_BASE_URL says (#311). An advisor pass drove both.
+            (println "   Nothing was forfeited. 'connect' attempts the socket again; check 'status' before concluding it worked.")
+            (core/with-cursor {:status :error :reason :not-sent}))
+          ;; The poll RETURNS the board it saw. Reading @client-state again after
+          ;; it would be a second read of a mutable thing: a seat reproduced an
+          ;; NPE where the close handler nil'd :game-state between the two.
+          ;; An EDGE, not a level: the :already-decided arm above guarantees the
+          ;; game was not over when the send went out. The board must still be
+          ;; THIS game's — a seat drove a decided DIFFERENT game confirming the
+          ;; pending concede.
+          (let [observed (loop []
+                           (let [now (:game-state @state/client-state)]
+                             (cond
+                               ;; POSITIVE identity, unlike the pre-send
+                               ;; refusal. My first draft used the same leniency
+                               ;; in both and argued symmetry; a seat drove a
+                               ;; partial board with no :gameid confirming a
+                               ;; concede for a different game, and the argument
+                               ;; was wrong because a refusal and a confirmation
+                               ;; are not the same claim. Refusing asks "is there
+                               ;; evidence this is someone else's game" and an
+                               ;; absent id is none; CONFIRMING asks "is there
+                               ;; evidence the engine decided MY game" and an
+                               ;; absent id is none of that either. Each side
+                               ;; needs evidence for what it asserts. :gameid is
+                               ;; on the serializer's state-keys whitelist, so a
+                               ;; real board always carries one.
+                               (and (state/board? now)
+                                    (= (str (:gameid now)) (str gameid))
+                                    (state/game-over? now))
+                               now
+
+                               (< (System/currentTimeMillis) deadline)
+                               (do (Thread/sleep core/polling-delay) (recur))
+
+                               :else nil)))]
+            (if-not observed
+              (do
+                ;; "this seat has not SEEN an outcome", not "the engine has not
+                ;; reported one". An advisor pass drove the difference: the
+                ;; outcome can arrive during the blocking send and the close
+                ;; handler can clear the board before the poll looks, and then
+                ;; the engine HAS reported one. What this seat can say is what it
+                ;; saw.
+                (println (format "⏳ concede sent; this seat has not seen an outcome for this game (nothing after %ds)."
+                                 (quot core/action-timeout 1000)))
+                (println "   It may still land. Check 'game-over-status' before re-sending.")
+                (core/with-cursor {:status :error :reason :unconfirmed}))
+              (let [winner (:winner observed)
+                    reason (:reason observed)
+                    my-side (state/my-side-kw client-state)
+                    ;; The wire's :winner may be a string or a keyword; compare
+                    ;; by name.
+                    winner-name (when winner (name winner))
+                    ;; ONLY from a side that actually resolves. `reconnect-game!`
+                    ;; can leave :side as \"Any Side\", which my-side-kw turns
+                    ;; into a keyword that is neither :corp nor :runner — and a
+                    ;; draft that guarded only nil picked \"corp\" as the
+                    ;; opponent, so a genuine Corp forfeit came back
+                    ;; :decided-otherwise, exit 1, with no hint why (seat
+                    ;; finding). Unresolved is its own thing and says so below.
+                    opponent (case my-side :corp "runner" :runner "corp" nil)
+                    my-forfeit? (and (= reason "Concede")
+                                     opponent
+                                     (= winner-name opponent))]
+                (println (str "🏳️  Game over — the engine reports "
+                              (if winner-name (str winner-name " wins") "a tie")
+                              (when-let [u (:winning-user observed)] (str " (" u ")"))
+                              (when reason (str ", reason: " reason))
+                              ". This seat's concede was sent."))
+                (if my-forfeit?
+                  (core/with-cursor {:status :success :winner winner})
+                  (do
+                    ;; NOT \"the concede did not decide the game\". That is a
+                    ;; causal claim, and it is false in the race this fn's own
+                    ;; docstring records: the poll can return on an intermediate
+                    ;; tie while the server then processes the concede and
+                    ;; records this seat's forfeit after all. What this seat can
+                    ;; say is what the engine's record SAYS, and that it is not
+                    ;; this seat's forfeit as recorded — two rounds were spent
+                    ;; taking a causal claim out of the sentence above this one.
+                    ;; Two corrections from an advisor pass. It promised that
+                    ;; "'status' after a resync" could attribute the forfeit: a
+                    ;; full resync PRESERVES "Any Side", so nothing this seat can
+                    ;; run resolves it. And the unresolved branch called an
+                    ;; Agenda win a forfeit, which it is not — only a "Concede"
+                    ;; reason is anyone's forfeit, whoever's it is.
+                    (println (cond
+                               opponent
+                               "   That is not recorded as this seat's forfeit."
+
+                               (= reason "Concede")
+                               (str "   A concede is recorded, but this seat's side is unresolved (:side is "
+                                    (pr-str (:side client-state))
+                                    "), so it cannot tell whose.")
+
+                               :else
+                               (str "   That outcome is not a concede by either side,"
+                                    " so it is not this seat's forfeit.")))
+                    (core/with-cursor {:status :error :reason :decided-otherwise
+                                       :winner winner})))))))))))
 
 (defn purge-viruses!
   "Corp action: Spend 3 clicks to purge all virus counters.

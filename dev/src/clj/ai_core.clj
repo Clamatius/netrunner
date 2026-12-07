@@ -2083,7 +2083,7 @@
   "The `resync` a seat can actually RUN, as a printable string, for this client.
 
    `resync` takes a game id — `dev/send_command` errors on a bare one with
-   \"Usage: send_command <side> resync <game-id>\" — so seat-facing text that
+   \"Usage: ./dev/send_command <side> resync <game-id>\" — so seat-facing text that
    advises it must carry the id. Eight surfaces advised a BARE `resync`; a seat
    that followed any of them got usage help and no recovery (#323, and #321's
    round-1 MAJOR before it, which is the same sentence one surface over).

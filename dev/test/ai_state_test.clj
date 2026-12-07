@@ -364,15 +364,40 @@
     (is (false? (boolean (state/select-prompt-type? nil))))))
 
 (deftest test-game-over?-predicate
+  ;; THIS TEST PINNED THE BUG, and is changed in the open rather than quietly.
+  ;;
+  ;; It used to assert that `{:reason "Decked"}` with no :end-time is NOT game
+  ;; over, with the comment "e.g. a mid-game annotation". There is no such
+  ;; annotation: the engine writes a TOP-LEVEL :reason in exactly two places,
+  ;; `win` (game/core/winning.clj:30) and `tie` (:49) — grep for a top-level
+  ;; writer and those are the only two hits in src/clj/game and none in
+  ;; src/clj/web. So the state the old assertion called "live" is a FINISHED
+  ;; GAME.
+  ;;
+  ;; And it is the only shape a tie can have on the wire. `tie` sets :reason AND
+  ;; :end-time, but :end-time is not in the serializer's `state-keys`
+  ;; (game/core/diffs.clj), so it never reaches a client. A review seat drove it:
+  ;; WIRE after a tie carries {:reason "Tie"} and no :end-time. Every consumer of
+  ;; this predicate — status, the bot loops, `wait`'s wake logic, sync-verdict! —
+  ;; therefore read a tied game as still in progress, and #346's `concede!` could
+  ;; overwrite a recorded tie with a win by Concede (round-2 CRITICAL).
+  ;;
+  ;; The suite agreed with the bug because every tie fixture in it (here and in
+  ;; ai_display_test, ai_wait_test) was written by hand WITH an :end-time, which
+  ;; `strip-state` would have removed. Build a wire fixture through the
+  ;; serializer, or at least without the keys the serializer drops.
   (testing "winner set -> game over"
     (is (true? (state/game-over? {:winner "runner"})))
     (is (true? (state/game-over? {:winner "corp" :reason "Flatline"}))))
-  (testing "reason + end-time set (tie / decked) -> game over"
-    (is (true? (state/game-over? {:reason "Decked" :end-time "2026-06-20T00:00:00Z"}))))
+  (testing "a top-level :reason is game over, with or without :end-time"
+    (is (true? (state/game-over? {:reason "Decked" :end-time "2026-06-20T00:00:00Z"})))
+    (is (true? (state/game-over? {:reason "Tie"}))
+        "a tie on the WIRE is :reason with no :end-time — the shape the old assertion called live")
+    (is (true? (state/game-over? {:reason "Concede"}))))
   (testing "live game -> not over"
     (is (false? (state/game-over? {:active-player "runner" :turn 5})))
-    ;; :reason without :end-time is NOT game-over (e.g. a mid-game annotation)
-    (is (false? (state/game-over? {:reason "Decked"})))
+    ;; :end-time alone cannot reach a client (not in state-keys), so this is
+    ;; kept only as a nil-safety case, not as a reachable state.
     (is (false? (state/game-over? {:end-time "2026-06-20T00:00:00Z"})))
     (is (false? (state/game-over? nil))))
   (testing "zero-arg form reads current client game-state"

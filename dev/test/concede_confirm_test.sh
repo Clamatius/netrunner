@@ -55,6 +55,12 @@ export SEND_COMMAND_LOG="$TMP/commands.log"
 # for that reason rather than for the behaviour. Read stdin when, and only when,
 # `--stdin` was passed — reading unconditionally would block on the arms that
 # pass the form in argv.
+# #346: the stub must also be able to play the ENGINE's answer, because the
+# concede arm no longer assumes one. It asks ai-basic-actions/concede! for a
+# verdict and gates on the token that comes back, the same shape
+# ensure_connection uses for SYNC-VERDICT. STUB_VERDICT is what this stand-in
+# engine reports; "none" answers without a token at all, which is what a
+# backend hiccup or a stale REPL looks like.
 STUB="$TMP/stub-eval.sh"
 cat > "$STUB" <<'EOF'
 #!/usr/bin/env bash
@@ -64,7 +70,19 @@ for a in "$@"; do
 STDIN: $(cat)"; break; fi
 done
 echo "$line" >> "$STUB_CALLS"
-echo '"ok"'
+if [[ "$*" == *"concede!"* ]]; then
+    # The stand-in engine emits what concede! emits: its human line AND the
+    # token. A token-only stub made one assertion below pass for the wrong
+    # reason — the dispatcher prints concede!'s output verbatim, and for
+    # decided-otherwise that output legitimately CONTAINS the engine's own
+    # "Game over" result line (seat finding, round 4). STUB_HUMAN carries it.
+    case "${STUB_VERDICT:-success}" in
+        none) echo '"something else entirely"' ;;
+        *)    printf '"%s%s"\n' "${STUB_HUMAN:-}" "CONCEDE-VERDICT ${STUB_VERDICT:-success}" ;;
+    esac
+else
+    echo '"ok"'
+fi
 EOF
 chmod +x "$STUB"
 export STUB_CALLS="$TMP/calls"
@@ -75,7 +93,8 @@ fail() { echo "FAIL [$1]: $2"; fails=$((fails+1)); }
 
 run() {  # args...
     : > "$STUB_CALLS"
-    OUT=$(AI_EVAL="$STUB" NR_NO_AUTO_PROMPT=1 "$SEND_CMD" "$@" 2>&1) && CODE=0 || CODE=$?
+    OUT=$(AI_EVAL="$STUB" NR_NO_AUTO_PROMPT=1 STUB_VERDICT="${STUB_VERDICT:-success}" \
+          STUB_HUMAN="${STUB_HUMAN:-}" "$SEND_CMD" "$@" 2>&1) && CODE=0 || CODE=$?
     CALLS=$(cat "$STUB_CALLS")
 }
 
@@ -184,6 +203,76 @@ elif [[ "$CALLS" != *'concede'* ]]; then
     fail "force-sends" "the eval call does not mention concede: '$CALLS'"
 else
     ok "force-sends"
+fi
+
+echo "--- #346: a concede the engine did not make is NOT reported as made ---"
+# The arm used to send {:gameid (:gameid @client-state) :command "concede"} and
+# print "Conceded game" unconditionally, exit 0. With no active game that gameid
+# is nil, so the seat was told it had forfeited a game it was not in.
+# ensure_connection cannot catch it: sync-verdict! answers :synced when there is
+# no :gameid on purpose (a client before its first join must still be able to
+# create-game/join). Michael's #322 rule: exit non-zero when the action
+# demonstrably did not happen.
+#
+# Three outcomes, and only one of them is a concede. Each is driven through the
+# verdict the stand-in engine reports, so a shell arm that hard-codes success
+# fails all three regardless of what the Clojure side does.
+# EVERY verdict concede! can return, not a sample. Round 2 revert-checked the
+# two-token version: putting the shell arm back to `no-game|unconfirmed)` left
+# this file green, because the other tokens still exited non-zero — through the
+# ABSENT-token arm, which tells the seat the client reported no verdict and the
+# command may never have been sent. Two contradicting messages, which is the
+# collapse round 1 was filed for. So the exit code is not enough: each known
+# verdict must ALSO be kept out of the no-verdict sentence.
+#
+# The list is the one in concede!'s docstring. A verdict added there without an
+# arm in the dispatcher fails here rather than reaching a seat.
+for verdict in no-game stale-board already-decided not-sent unconfirmed decided-otherwise; do
+    STUB_VERDICT="$verdict" run corp concede --force
+    unset STUB_VERDICT
+    if [[ "$CODE" -eq 0 ]]; then
+        fail "verdict:$verdict" "exited 0 on a '$verdict' verdict — a concede that did not happen was reported as done. Output: $OUT"
+    elif [[ "$OUT" == *"could not confirm the outcome"* ]]; then
+        fail "verdict:$verdict" "a KNOWN verdict fell through to the no-verdict arm, which says the client reported nothing: $OUT"
+    else
+        ok "verdict:$verdict"
+    fi
+done
+
+# decided-otherwise is the one verdict whose HUMAN output names a real game-over
+# result, because the engine did decide the game — just not by this seat's
+# forfeit. The dispatcher must pass that through and still exit non-zero. The
+# previous version of this loop forbade "Game over" for every non-success
+# verdict, which would have failed correct behaviour; it only passed because the
+# stub emitted no human text at all.
+STUB_HUMAN='🏳️  Game over — the engine reports runner wins, reason: Agenda. This seat'"'"'s concede was sent.
+   That is not recorded as this seat'"'"'s forfeit.
+' STUB_VERDICT=decided-otherwise run corp concede --force
+unset STUB_HUMAN STUB_VERDICT
+if [[ "$CODE" -eq 0 ]]; then
+    fail "decided-otherwise-passes-the-result-through" "exited 0 — an outcome that is not this seat's forfeit was reported as one. Output: $OUT"
+elif [[ "$OUT" != *"reason: Agenda"* ]]; then
+    fail "decided-otherwise-passes-the-result-through" "the engine's own result was swallowed; a seat needs to know the game ended. Output: $OUT"
+elif [[ "$OUT" == *"could not confirm the outcome"* ]]; then
+    fail "decided-otherwise-passes-the-result-through" "fell through to the no-verdict arm over a verdict the client did report. Output: $OUT"
+else
+    ok "decided-otherwise-passes-the-result-through"
+fi
+
+# An ABSENT token is its own case: the backend answered something that carries no
+# verdict (a stale REPL, a hiccup), so this seat cannot tell whether the concede
+# landed. It must not fall through to success, and it must say which of the two
+# it is: unknown, not refused.
+STUB_VERDICT=none run corp concede --force
+unset STUB_VERDICT
+if [[ "$CODE" -eq 0 ]]; then
+    fail "verdict:absent" "exited 0 with no verdict token at all. Output: $OUT"
+elif [[ "$OUT" == *"Conceded game"* ]]; then
+    fail "verdict:absent" "claimed 'Conceded game' with no verdict token. Output: $OUT"
+elif [[ "$OUT" != *"could not confirm"* ]]; then
+    fail "verdict:absent" "does not say the concede could not be confirmed. Output: $OUT"
+else
+    ok "verdict:absent"
 fi
 
 echo "--- the sideless form is still refused (#279), flag or no flag ---"
