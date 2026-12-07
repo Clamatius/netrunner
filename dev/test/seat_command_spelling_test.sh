@@ -132,8 +132,19 @@ echo "--- no bare send_command token in the dispatcher or the packet (#347 r1/r2
 # every model seat is handed. Its single prose mention of the tool by name now
 # reads `dev/send_command`, so the strict rule applies there with no exception.
 # (The other documents keep the one needle: see bound 3.)
+# `#` starts a comment in the dispatcher and a HEADING in markdown. Stripping
+# `#` lines from the packet hid a bare command in a visible `### Recovery:`
+# heading — I drove the advisor's case and the guard stayed green (0 failures).
+# So the strip applies to the shell file only, and the packet is scanned whole;
+# its single prose mention of the tool reads `dev/send_command`, so it needs no
+# comment concept at all.
 for rel in send_command instructions/player_instructions.md; do
-    BARE=$(sed 's/^[[:space:]]*#.*$//' "$ROOT/$rel" \
+    if [[ "$rel" == send_command ]]; then
+        STRIPPED=$(sed 's/^[[:space:]]*#.*$//' "$ROOT/$rel")
+    else
+        STRIPPED=$(cat "$ROOT/$rel")
+    fi
+    BARE=$(printf '%s\n' "$STRIPPED" \
         | grep -nE '(^|[^/_[:alnum:]])send_command([^_[:alnum:]]|$)' || true)
     if [[ -n "$BARE" ]]; then
         fail "bare-token:$rel" "names the command with no path outside a comment, which exits 127 from the repo root where seats run (line numbers are of the comment-stripped text):
@@ -197,7 +208,7 @@ src/clj/ai_core.clj|Usage: ./dev/send_command <side> resync <game-id>
 instructions/extras/runner-playbook.md|commands (see `./dev/send_command help`)
 netrunner-eval/runner-playbook.md|commands (see `./dev/send_command help`)
 send_command|<amount>: 10 sets credits to 10; +5 adds 5; -3 subtracts 3
-send_command|Retry with:  ./dev/send_command $CLIENT_NAME run
+send_command|run \\"R&D\\""
 PINS
 
 echo "--- the correct spelling is actually PRESENT (not just the wrong one absent) ---"

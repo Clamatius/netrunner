@@ -2392,7 +2392,12 @@
       (or (nil? gameid) (not (state/board? gs)))
       (do
         (println "⛔ Refusing concede: this seat cannot see a game to concede. Nothing was sent.")
-        (println "   'status' says what this seat does hold, and what to do about it.")
+        ;; `status` is the one surface that enumerates the lobby states, and it
+        ;; is still the right place to look — but it does not always carry a next
+        ;; step (an advisor pass drove a left-but-cached finished game, where it
+        ;; prints the old result and nothing else), so this says look, not
+        ;; "and what to do about it".
+        (println "   'status' is where to look at what this seat does hold.")
         (core/with-cursor {:status :error :reason :no-game}))
 
       ;; STALE BOARD. `leave-game!` keeps :game-state on purpose and the
@@ -2410,7 +2415,12 @@
         ;; happen sends the seat round the same loop. This board is replaced when
         ;; the new lobby's game starts, and that is all this arm can truthfully
         ;; say.
-        (println "   'status' says where this seat stands; this cached board is replaced when this lobby's game starts.")
+        ;; NOT "'status' says where this seat stands" either. An advisor pass
+        ;; drove it: with a FINISHED game A cached under unstarted lobby B's id,
+        ;; `status` prints A's GAME OVER banner and never mentions B. What is
+        ;; true of this state with no further claim is that the cached board
+        ;; stays until this lobby's own game starts.
+        (println "   This cached board stays until this lobby's game starts; nothing this seat can run replaces it sooner.")
         (core/with-cursor {:status :error :reason :stale-board}))
 
       ;; ALREADY DECIDED, winner or tie. Sending here is a no-op the engine logs
@@ -2450,7 +2460,10 @@
           ;; the claim nor the recovery for :unconfirmed applies.
           (do
             (println "❌ concede was NOT sent: the socket would not take it (the reconnect is exhausted).")
-            (println "   Nothing was forfeited. 'connect' re-establishes the socket; 'status' then says where this seat stands.")
+            ;; "attempts", not "re-establishes": `connect` reports success
+            ;; without checking the result, and it dials the hard-coded base URL
+            ;; whatever AI_BASE_URL says (#311). An advisor pass drove both.
+            (println "   Nothing was forfeited. 'connect' attempts the socket again; check 'status' before concluding it worked.")
             (core/with-cursor {:status :error :reason :not-sent}))
           ;; The poll RETURNS the board it saw. Reading @client-state again after
           ;; it would be a second read of a mutable thing: a seat reproduced an
@@ -2487,7 +2500,13 @@
                                :else nil)))]
             (if-not observed
               (do
-                (println (format "⏳ concede sent, but the engine has not reported an outcome for this game (no result after %ds)."
+                ;; "this seat has not SEEN an outcome", not "the engine has not
+                ;; reported one". An advisor pass drove the difference: the
+                ;; outcome can arrive during the blocking send and the close
+                ;; handler can clear the board before the poll looks, and then
+                ;; the engine HAS reported one. What this seat can say is what it
+                ;; saw.
+                (println (format "⏳ concede sent; this seat has not seen an outcome for this game (nothing after %ds)."
                                  (quot core/action-timeout 1000)))
                 (println "   It may still land. Check 'game-over-status' before re-sending.")
                 (core/with-cursor {:status :error :reason :unconfirmed}))
@@ -2524,12 +2543,24 @@
                     ;; say is what the engine's record SAYS, and that it is not
                     ;; this seat's forfeit as recorded — two rounds were spent
                     ;; taking a causal claim out of the sentence above this one.
-                    (println (if opponent
+                    ;; Two corrections from an advisor pass. It promised that
+                    ;; "'status' after a resync" could attribute the forfeit: a
+                    ;; full resync PRESERVES "Any Side", so nothing this seat can
+                    ;; run resolves it. And the unresolved branch called an
+                    ;; Agenda win a forfeit, which it is not — only a "Concede"
+                    ;; reason is anyone's forfeit, whoever's it is.
+                    (println (cond
+                               opponent
                                "   That is not recorded as this seat's forfeit."
-                               (str "   This seat's side is unresolved (:side is "
+
+                               (= reason "Concede")
+                               (str "   A concede is recorded, but this seat's side is unresolved (:side is "
                                     (pr-str (:side client-state))
-                                    "), so it cannot tell whose forfeit this is."
-                                    " 'status' after a resync can.")))
+                                    "), so it cannot tell whose.")
+
+                               :else
+                               (str "   That outcome is not a concede by either side,"
+                                    " so it is not this seat's forfeit.")))
                     (core/with-cursor {:status :error :reason :decided-otherwise
                                        :winner winner})))))))))))
 

@@ -2607,8 +2607,13 @@
       (is (not (re-find #"(?i)resync" out))
           (str "the refusal may not promise a resync: nothing in the status path"
                " resyncs a gameid mismatch. Got: " out))
-      (is (str/includes? out "replaced when this lobby's game starts")
-          (str "and it must say what actually clears the stale board, got: " out))))
+      (is (str/includes? out "stays until this lobby's game starts")
+          (str "and it must say what actually clears the stale board, got: " out))
+      ;; Advisor pass: it may not point at `status` either. With a FINISHED game
+      ;; cached under an unstarted lobby's id, `status` prints the old GAME OVER
+      ;; banner and never names the lobby.
+      (is (not (str/includes? out "'status'"))
+          (str "this arm may not send the seat to a surface that cannot answer it, got: " out))))
   (testing "#346 r2: and the identity test holds when the types differ but the ids match"
     ;; The other half of the same trap: a STRING board id against a UUID client
     ;; id for the SAME game must NOT be refused. Under `=` every real concede
@@ -2665,6 +2670,37 @@
             (str "must not report success, got: " verdict))
         (is (not (str/includes? out "concede was sent"))
             (str "must not claim a send, got: " out))))))
+
+(deftest test-concede-with-an-unresolved-side-claims-nothing-it-cannot-know
+  ;; Advisor pass, after round 4. reconnect-game! can leave :side as "Any Side",
+  ;; and a FULL RESYNC PRESERVES IT — so the draft's "'status' after a resync
+  ;; can [tell whose forfeit]" was a promise nothing this seat runs can keep.
+  ;; The same branch also described an Agenda win as a forfeit it could not
+  ;; attribute, when an Agenda win is nobody's forfeit.
+  (testing "a Concede it cannot attribute says exactly that, and promises no resync"
+    (let [{:keys [verdict out]}
+          (concede-with (assoc (in-game :side "corp") :side "Any Side")
+                        (fn [_ _]
+                          (swap! state/client-state assoc-in [:game-state :winner] :runner)
+                          (swap! state/client-state assoc-in [:game-state :reason] "Concede")
+                          :confirmed))]
+      (is (= :decided-otherwise (:reason verdict))
+          (str "an unattributable outcome is not a confirmed forfeit, got: " verdict))
+      (is (str/includes? out "cannot tell whose")
+          (str "it must say the attribution is what is missing, got: " out))
+      (is (not (re-find #"(?i)resync" out))
+          (str "and must not promise a resync: a full resync preserves the unresolved side. Got: " out))))
+  (testing "and an outcome that is NO ONE's concede is not described as a forfeit"
+    (let [{:keys [out]}
+          (concede-with (assoc (in-game :side "corp") :side "Any Side")
+                        (fn [_ _]
+                          (swap! state/client-state assoc-in [:game-state :winner] :runner)
+                          (swap! state/client-state assoc-in [:game-state :reason] "Agenda")
+                          :confirmed))]
+      (is (str/includes? out "not a concede by either side")
+          (str "an Agenda win is nobody's forfeit and must be named as such, got: " out))
+      (is (not (str/includes? out "cannot tell whose"))
+          (str "there is nothing to attribute, so that is not the sentence, got: " out)))))
 
 (deftest test-concede-renders-an-outcome-with-no-winner
   (testing "#346 r4/F6: an IN-FLIGHT tie must not crash on (name nil)"
@@ -2797,5 +2833,5 @@
           (str "an unconfirmed concede is not a success, got: " verdict))
       (is (not (str/includes? out "Game over"))
           (str "must not claim the game ended, got: " out))
-      (is (re-find #"(?i)not reported an outcome" out)
+      (is (re-find #"(?i)has not seen an outcome" out)
           (str "the seat must be told the engine did not confirm, got: " out)))))

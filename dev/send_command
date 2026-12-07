@@ -2052,9 +2052,9 @@ case "$COMMAND" in
         # it that still runs, and "R" is not a server, so this is an unambiguous
         # diagnosis rather than a guess.
         if [[ "$SERVER" == "R" || "$SERVER" == "r" ]]; then
-            error "Bare 'R' is not a server — this is 'run R&D' with the quotes missing.
-       The shell split it on '&' before dev/send_command saw it (and separately
-       reported 'command not found: D'). Retry with:  ./dev/send_command $CLIENT_NAME run \"R&D\""
+            error "Bare 'R' is not a server. If you meant R&D, quote it — unquoted,
+       the shell splits it on '&' before dev/send_command sees it (and separately
+       reports 'command not found: D'). Retry with:  ./dev/send_command $CLIENT_NAME run \"R&D\""
         fi
 
         ensure_connection
