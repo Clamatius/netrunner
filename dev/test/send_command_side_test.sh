@@ -137,9 +137,14 @@ done
 # 3b. The usage strings name the caller's side exactly once. A sed that
 #     prefixed $CLIENT_NAME also hit find-card's, which already said
 #     `corp|runner`, and printed `send_command runner corp|runner find-card` (r1).
+#     #347: the PATH is now part of these strings. They used to be pathless,
+#     which is a command no seat can run from the repo root (exit 127) — the
+#     same defect #347 was filed for, in 40 of the dispatcher's own usage lines.
+#     The spelling is guarded by dev/test/seat_command_spelling_test.sh; what
+#     this assertion still pins is the side appearing exactly once.
 run runner find-card
-if [[ "$OUT" != *"Usage: send_command runner find-card \"Card Name\""* ]]; then
-    fail "usage-names-side-once" "find-card's usage did not read 'send_command runner find-card'. Output: $OUT"
+if [[ "$OUT" != *"Usage: ./dev/send_command runner find-card \"Card Name\""* ]]; then
+    fail "usage-names-side-once" "find-card's usage did not read './dev/send_command runner find-card'. Output: $OUT"
 else
     ok "usage-names-side-once"
 fi

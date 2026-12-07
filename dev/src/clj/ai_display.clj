@@ -743,7 +743,14 @@
               (when (pos? tags)
                 (println (str "🏷️  Tags: " tags)))
               (when (and (= "runner" my-side) (> hand-count max-hand-size))
-                (println "⚠️  Over hand size! Discard to" max-hand-size "at end of turn")))
+                ;; #345 r1/F4: names the LIMIT, not a discard target. A
+                ;; negative :hand-size :total (core damage) made the old
+                ;; sentence read "Discard to -1", an instruction no seat can
+                ;; follow, and it fires at hand-count 0 because 0 > -1. One
+                ;; sentence that is true at every value beats a branch for the
+                ;; values somebody pictured.
+                (println (str "⚠️  Over hand size! Max hand size is " max-hand-size
+                              " — the engine will prompt you to discard at end of turn."))))
             (let [agenda-points (get-in gs [:runner :agenda-point] 0)
                   corp-scored (get-in gs [:corp :agenda-point] 0)
                   runner-stolen agenda-points
@@ -781,7 +788,14 @@
                   max-hand-size (get-in gs [:corp :hand-size :total] 5)]
               (println "Hand:" hand-count "cards")
               (when (and (= "corp" my-side) (> hand-count max-hand-size))
-                (println "⚠️  Over hand size! Discard to" max-hand-size "at end of turn")))
+                ;; #345 r1/F4: names the LIMIT, not a discard target. A
+                ;; negative :hand-size :total (core damage) made the old
+                ;; sentence read "Discard to -1", an instruction no seat can
+                ;; follow, and it fires at hand-count 0 because 0 > -1. One
+                ;; sentence that is true at every value beats a branch for the
+                ;; values somebody pictured.
+                (println (str "⚠️  Over hand size! Max hand size is " max-hand-size
+                              " — the engine will prompt you to discard at end of turn."))))
             (let [agenda-points (get-in gs [:corp :agenda-point] 0)
                   runner-tags (get-in gs [:runner :tag :base] 0)]
               (println "Agenda Points:" agenda-points "/ 7")

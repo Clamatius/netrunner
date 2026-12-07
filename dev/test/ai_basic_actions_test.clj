@@ -2469,72 +2469,160 @@
 ;; join must still be able to run create-game/join).
 ;;
 ;; Michael's #322 rule: exit non-zero when the action demonstrably did not
-;; happen. So there are three outcomes, not one, and the two that are not a
-;; confirmed concede must say so:
-;;   :no-game     - nothing was sent at all
-;;   :unconfirmed - sent, but the engine never reported a winner
-;;   success      - the engine's own :winner is set (what game-over-status
-;;                  reads, ai_display.clj:496)
+;; happen. So there are FIVE outcomes, not one, and only the last may claim the
+;; game ended:
+;;   :no-game         - no gameid, or a gameid with no board (a lobby that has
+;;                      not started). Nothing sent.
+;;   :already-decided - :winner was already set. Nothing sent.
+;;   :not-sent        - send-message! answered `false`: the socket refused it.
+;;   :unconfirmed     - sent, and no winner appeared inside the budget.
+;;   success          - a winner appeared that was NOT there before.
+;;
+;; Three of those five are round-1 panel findings against the first draft, which
+;; had only :no-game (on `(nil? gameid)` alone) and a LEVEL-triggered :winner
+;; check. A seat reproduced the level trigger: with :winner pre-set, the first
+;; draft reported :success having changed nothing.
 ;;
 ;; The witness is :winner and not "a new log line": any opponent action adds a
 ;; log line, so log movement is satisfied by events that are not this concede.
+;; And the success sentence reports what the engine SAYS rather than asserting
+;; the concede caused it — an opponent agenda win inside the same window makes
+;; the engine's `win` no-op ours, and a causal sentence would be wrong there.
 
-(deftest test-concede-refuses-with-no-active-game
+(defn- ^:private concede-with
+  "Run concede! over a client state, capturing output and verdict.
+   `send-fn` stands in for ws/send-message!."
+  [client-state send-fn]
+  (with-mock-state client-state
+    (with-redefs [ws/send-message! send-fn
+                  core/action-timeout 400]
+      (let [out (atom nil)
+            printed (with-out-str (reset! out (basic/concede!)))]
+        {:verdict @out :out printed}))))
+
+(deftest test-concede-refuses-when-there-is-no-started-game
   (testing "#346: a nil gameid sends NOTHING and reports no-game"
-    (let [sent (atom [])]
-      (with-mock-state (assoc (mock-client-state :side "corp") :gameid nil)
-        (with-redefs [ws/send-message! (mock-websocket-send! sent)]
-          (let [out (atom nil)
-                r (with-out-str (reset! out (basic/concede!)))]
-            (is (empty? @sent)
-                (str "nothing may be sent with no game to concede, sent: " @sent))
-            (is (= :no-game (:reason @out))
-                (str "verdict must be :no-game, got: " @out))
-            (is (not= :success (:status @out))
-                (str "must not report success, got: " @out))
-            (is (str/includes? r "Nothing was sent")
-                (str "the seat must be told nothing was sent, got: " r))
-            (is (not (str/includes? r "Conceded game"))
-                (str "must not claim the game was conceded, got: " r))))))))
+    (let [sent (atom [])
+          {:keys [verdict out]} (concede-with
+                                 (assoc (mock-client-state :side "corp") :gameid nil)
+                                 (mock-websocket-send! sent))]
+      (is (empty? @sent)
+          (str "nothing may be sent with no game to concede, sent: " @sent))
+      (is (= :no-game (:reason verdict)) (str "verdict must be :no-game, got: " verdict))
+      (is (not= :success (:status verdict)) (str "must not report success, got: " verdict))
+      (is (str/includes? out "Nothing was sent")
+          (str "the seat must be told nothing was sent, got: " out))
+      (is (not (str/includes? out "Game over"))
+          (str "must not claim the game ended, got: " out))))
+  (testing "#346 r1/F3+F6: a gameid with NO BOARD is an unstarted lobby, not a game"
+    ;; A created-but-unstarted lobby has a :gameid and no board. The first draft
+    ;; tested (nil? gameid) only, sent the action to a lobby the engine holds no
+    ;; state for, and then told the seat it 'may still land'.
+    (let [sent (atom [])
+          {:keys [verdict out]} (concede-with
+                                 (assoc (mock-client-state :side "corp")
+                                        :game-state nil :last-state nil)
+                                 (mock-websocket-send! sent))]
+      (is (empty? @sent)
+          (str "an unstarted lobby must not be conceded into, sent: " @sent))
+      (is (= :no-game (:reason verdict)) (str "verdict must be :no-game, got: " verdict))
+      (is (not (str/includes? out "may still land"))
+          (str "must not say the send may still land when nothing was sent, got: " out))))
+  (testing "#346 r1/F3: and a diff VECTOR in :game-state is not a board either (#142)"
+    ;; state/board? exists because truthiness is not enough: apply-diff could
+    ;; leave an [alterations removals] vector there, which is truthy and
+    ;; indexable and is not a game.
+    (let [sent (atom [])
+          {:keys [verdict]} (concede-with
+                             (assoc (mock-client-state :side "corp")
+                                    :game-state [[] []])
+                             (mock-websocket-send! sent))]
+      (is (empty? @sent) (str "nothing may be sent over a diff vector, sent: " @sent))
+      (is (= :no-game (:reason verdict)) (str "verdict must be :no-game, got: " verdict)))))
+
+(deftest test-concede-refuses-a-game-that-is-already-over
+  (testing "#346 r1/F5: a winner already in the state means nothing to concede"
+    ;; Reproduced by a review seat against the first draft, whose :winner check
+    ;; was LEVEL-triggered: a decided game satisfied it on the loop's first pass
+    ;; and the seat was told its concede had landed, exit 0. ensure_connection
+    ;; does not catch this — sync-verdict! answers :synced for a decided game
+    ;; whose lobby is still hosted. Both sides' wins must refuse: a corp seat
+    ;; conceding a game the CORP already won is the same no-op.
+    (doseq [winner [:runner :corp]]
+      (let [sent (atom [])
+            state (-> (mock-client-state :side "corp")
+                      (assoc-in [:game-state :winner] winner)
+                      (assoc-in [:game-state :reason] "Agenda"))
+            {:keys [verdict out]} (concede-with state (mock-websocket-send! sent))]
+        (is (empty? @sent)
+            (str "a decided game must not be conceded into (winner " winner "), sent: " @sent))
+        (is (= :already-decided (:reason verdict))
+            (str "verdict must be :already-decided for winner " winner ", got: " verdict))
+        (is (not= :success (:status verdict))
+            (str "must not report success, got: " verdict))
+        (is (not (str/includes? out "concede was sent"))
+            (str "must not claim a send, got: " out))))))
+
+(deftest test-concede-reports-a-refused-socket-as-not-sent
+  (testing "#346 r1/F1: send-message! answering `false` means NOTHING went out"
+    ;; ws/send-message! documents three answers for a :game/action: :confirmed,
+    ;; :unconfirmed, and false when the socket would not take it. The first draft
+    ;; discarded the value, waited, and reported 'sent, but not confirmed' — a
+    ;; false claim about this seat's own action, and it points at the wrong
+    ;; recovery (re-check the game, rather than reconnect).
+    (let [{:keys [verdict out]} (concede-with (mock-client-state :side "corp")
+                                              (fn [_ _] false))]
+      (is (= :not-sent (:reason verdict)) (str "verdict must be :not-sent, got: " verdict))
+      (is (not= :success (:status verdict)) (str "must not report success, got: " verdict))
+      (is (str/includes? out "NOT sent")
+          (str "the seat must be told it was not sent, got: " out))
+      (is (not (re-find #"(?i)sent, but" out))
+          (str "must not describe a refused send as a send, got: " out))
+      (is (not (str/includes? out "Game over"))
+          (str "must not claim the game ended, got: " out)))))
 
 (deftest test-concede-confirms-against-the-engine
-  (testing "#346: a concede the engine confirms (:winner set) reports success"
-    (let [sent (atom [])]
-      (with-mock-state (mock-client-state :side "corp")
-        (with-redefs [ws/send-message!
-                      (fn [event-type data]
-                        (swap! sent conj {:type event-type :data data})
-                        ;; the engine's `win` sets :winner (game/core/winning.clj)
-                        (swap! state/client-state assoc-in
-                               [:game-state :winner] :runner)
-                        (swap! state/client-state assoc-in
-                               [:game-state :reason] "Concede")
-                        true)
-                      core/action-timeout 400]
-          (let [out (atom nil)
-                r (with-out-str (reset! out (basic/concede!)))]
-            (is (= 1 (count @sent))
-                (str "exactly one concede must be sent, sent: " @sent))
-            (is (= "concede" (get-in (first @sent) [:data :command]))
-                (str "the wire command must be \"concede\", sent: " @sent))
-            (is (= :success (:status @out))
-                (str "a confirmed concede is a success, got: " @out))
-            (is (str/includes? r "Conceded game")
-                (str "the seat must be told the concede landed, got: " r)))))))
+  (testing "#346: a concede the engine confirms reports the engine's own outcome"
+    (let [sent (atom [])
+          {:keys [verdict out]}
+          (concede-with (mock-client-state :side "corp")
+                        (fn [event-type data]
+                          (swap! sent conj {:type event-type :data data})
+                          ;; the engine's `win` sets :winner (game/core/winning.clj)
+                          (swap! state/client-state assoc-in [:game-state :winner] :runner)
+                          (swap! state/client-state assoc-in [:game-state :reason] "Concede")
+                          :confirmed))]
+      (is (= 1 (count @sent)) (str "exactly one concede must be sent, sent: " @sent))
+      (is (= "concede" (get-in (first @sent) [:data :command]))
+          (str "the wire command must be \"concede\", sent: " @sent))
+      (is (= :success (:status verdict)) (str "a confirmed concede is a success, got: " verdict))
+      (is (str/includes? out "runner wins")
+          (str "the seat must be told the engine's own outcome, got: " out))
+      (is (str/includes? out "Concede")
+          (str "and the engine's reason, got: " out))))
+  (testing "#346 r1/F8: an outcome with ANOTHER reason is reported as that, not as the concede"
+    ;; The opponent can win on agenda points inside the same window; the engine's
+    ;; `win` then no-ops ours. The first draft printed 'Conceded game — the engine
+    ;; awarded the win to runner', asserting a causation it could not know.
+    (let [{:keys [out]}
+          (concede-with (mock-client-state :side "corp")
+                        (fn [_ _]
+                          (swap! state/client-state assoc-in [:game-state :winner] :runner)
+                          (swap! state/client-state assoc-in [:game-state :reason] "Agenda")
+                          :confirmed))]
+      (is (str/includes? out "reason: Agenda")
+          (str "the engine's reason must be reported verbatim, got: " out))
+      (is (not (re-find #"(?i)conceded game|awarded the win" out))
+          (str "must not claim the concede decided a game it did not, got: " out))))
   (testing "#346: a concede the engine never confirms must NOT claim success"
-    (let [sent (atom [])]
-      (with-mock-state (mock-client-state :side "corp")
-        (with-redefs [ws/send-message! (mock-websocket-send! sent)
-                      core/action-timeout 400]
-          (let [out (atom nil)
-                r (with-out-str (reset! out (basic/concede!)))]
-            (is (= 1 (count @sent))
-                (str "the concede was still sent, sent: " @sent))
-            (is (= :unconfirmed (:reason @out))
-                (str "verdict must be :unconfirmed, got: " @out))
-            (is (not= :success (:status @out))
-                (str "an unconfirmed concede is not a success, got: " @out))
-            (is (not (str/includes? r "Conceded game"))
-                (str "must not claim the game was conceded, got: " r))
-            (is (re-find #"(?i)not confirmed|has not confirmed" r)
-                (str "the seat must be told the engine did not confirm, got: " r))))))))
+    (let [sent (atom [])
+          {:keys [verdict out]} (concede-with (mock-client-state :side "corp")
+                                              (mock-websocket-send! sent))]
+      (is (= 1 (count @sent)) (str "the concede was still sent, sent: " @sent))
+      (is (= :unconfirmed (:reason verdict)) (str "verdict must be :unconfirmed, got: " verdict))
+      (is (not= :success (:status verdict))
+          (str "an unconfirmed concede is not a success, got: " verdict))
+      (is (not (str/includes? out "Game over"))
+          (str "must not claim the game ended, got: " out))
+      (is (re-find #"(?i)not reported an outcome|has not confirmed" out)
+          (str "the seat must be told the engine did not confirm, got: " out)))))

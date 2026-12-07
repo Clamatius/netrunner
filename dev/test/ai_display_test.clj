@@ -4521,8 +4521,10 @@
                             (status-with-hand-size "runner" 4 {:base 5 :total 3})))]
       (is (str/includes? section "Over hand size")
           (str "4 cards over a limit of 3 must warn, got: " section))
-      (is (str/includes? section "Discard to 3")
-          (str "the warning must name the MODIFIED limit (3), not the base 5, got: " section))))
+      (is (str/includes? section "Max hand size is 3")
+          (str "the warning must name the MODIFIED limit (3), not the base 5, got: " section))
+      (is (not (str/includes? section "Discard to"))
+          (str "the warning must name the limit, not a discard target (r1/F4), got: " section))))
   (testing "#345 corp: a RAISED limit must not warn, a LOWERED one must — separate read, same bug"
     (let [raised (:corp (hand-size-sections
                          (status-with-hand-size "corp" 6 {:base 5 :total 7})))
@@ -4532,8 +4534,18 @@
           (str "corp at 6 under a limit of 7 must stay silent, got: " raised))
       (is (str/includes? lowered "Over hand size")
           (str "corp at 4 over a limit of 3 must warn, got: " lowered))
-      (is (str/includes? lowered "Discard to 3")
+      (is (str/includes? lowered "Max hand size is 3")
           (str "corp warning must name the modified limit, got: " lowered))))
+  (testing "#345 r1/F4: a NEGATIVE limit prints no instruction a seat cannot follow"
+    ;; Core damage can drive :hand-size :total below zero. The first draft said
+    ;; "Discard to -1", and fired at hand-count 0 because 0 > -1. Naming the
+    ;; limit is true at every value; naming a target is not.
+    (let [section (:runner (hand-size-sections
+                            (status-with-hand-size "runner" 0 {:base 5 :total -1})))]
+      (is (not (str/includes? section "Discard to -1"))
+          (str "must not instruct a seat to discard to a negative count, got: " section))
+      (is (str/includes? section "Max hand size is -1")
+          (str "the engine's own limit is reported as it stands, got: " section))))
   (testing "#345: the dead key is gone from the source, so no third read can reintroduce it"
     (is (zero? (count (re-seq #"hand-size-modification"
                               (slurp "dev/src/clj/ai_display.clj"))))
