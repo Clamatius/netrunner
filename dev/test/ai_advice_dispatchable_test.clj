@@ -67,7 +67,15 @@
    be able to silently empty it. `the-dispatcher-extractor-reads-the-dispatcher`
    is what caught the stale version — it asserts, both ways, that the extractor
    finds real argument-taking commands and not argument-free ones."
-  #"error \"Usage: \S*send_command \$CLIENT_NAME ([a-z0-9][a-z0-9-]*)([^\"]*)\"")
+  ;; The argument tail allows ESCAPED quotes. Round 2, astra: quoting
+  ;; choose-value's placeholder in its own usage line (`choose-value
+  ;; \"<value>\"`) made `([^\"]*)` stop at the first escaped quote, so
+  ;; (get (arg-requiring-commands) "choose-value") became a lone backslash.
+  ;; The command-membership checks stayed green, which is why nothing caught
+  ;; it: the thing that broke was the argument mapping three other claims
+  ;; read. A fix that quotes a placeholder must not blind the instrument that
+  ;; reads placeholders.
+  #"error \"Usage: \S*send_command \$CLIENT_NAME ([a-z0-9][a-z0-9-]*)((?:[^\"\\]|\\.)*)\"")
 
 (defn arg-requiring-commands
   "command -> the argument text its usage line prints, read from the dispatcher."
@@ -228,7 +236,23 @@
       ;; saying <game-id>, this must notice rather than keep a stale answer.
       (is (str/starts-with? (get cmds "resync") "<game-id>")
           (str "resync's usage text no longer leads with <game-id>: "
-               (pr-str (get cmds "resync")))))))
+               (pr-str (get cmds "resync"))))))
+
+  (testing "an ESCAPED quote in a usage line does not truncate the argument text"
+    ;; Round 2, astra. #341 quoted choose-value's placeholder in its own usage
+    ;; line, and the tail pattern then stopped at the first `\"`: this map's
+    ;; value for choose-value became a lone backslash while every
+    ;; command-MEMBERSHIP check above stayed green. The argument text is what
+    ;; `id-commands` reads, so a fix that quotes a placeholder must not blind
+    ;; the reader that looks at placeholders.
+    ;; The map holds the usage line's SOURCE text, so the quotes arrive with
+    ;; the backslashes bash needs inside its own double-quoted string. What
+    ;; matters is that the whole placeholder survives: before the fix this was
+    ;; "\\" — one backslash and nothing else.
+    (let [cmds (arg-requiring-commands)]
+      (is (= "\\\"<value>\\\"" (get cmds "choose-value"))
+          (str "choose-value's usage argument did not read back whole: "
+               (pr-str (get cmds "choose-value")))))))
 
 (deftest the-shape-classifier-agrees-with-what-a-seat-would-type
   (let [shape #'ai-advice-dispatchable-test/arg-shape]
@@ -351,9 +375,9 @@
    be runnable as printed. Note that only the game-id commands are gated
    automatically (section 1); the rest rely on this read."
   (sorted-set
-   ["ai_basic_actions.clj" "choose" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'"]
-   ["ai_basic_actions.clj" "choose-card" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'"]
-   ["ai_basic_actions.clj" "choose-value" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'"]
+   ["ai_basic_actions.clj" "choose" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value \"<text>\"'"]
+   ["ai_basic_actions.clj" "choose-card" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value \"<text>\"'"]
+   ["ai_basic_actions.clj" "choose-value" :placeholder "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value \"<text>\"'"]
    ["ai_core.clj" "choose-card" :bare " — that is the real index to pass to `choose-card`,"]
    ["ai_core.clj" "fire-subs" :placeholder "       Corp at an ICE encounter: `fire-subs <ice>` to fire unbroken subs, then `continue`)."]
    ["ai_core.clj" "resync" :bare "   → The one automatic `resync` has already been tried for this encounter. `board` and `log`:"]
@@ -361,11 +385,11 @@
    ["ai_core.clj" "rez" :placeholder "A rez here is optional: 'rez <name>' rezzes, 'end-turn' closes the window"]
    ["ai_display.clj" "abilities" :placeholder "      • Break it with an icebreaker — `abilities \"<breaker>\"` then `use-ability \"<breaker>\" <n>`; that path does not depend on the phase."]
    ["ai_display.clj" "choose" :bare "   ⏸️  This is a RUN priority window%s — NOT a choose-prompt; 'choose' does not apply."]
-   ["ai_display.clj" "choose" :placeholder "   Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'."]
+   ["ai_display.clj" "choose" :placeholder "   Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value \"<text>\"'."]
    ["ai_display.clj" "choose" :placeholder "`choose <N>`"]
    ["ai_display.clj" "choose-card" :placeholder "     • Selectable cards block → use `choose-card <N>`"]
-   ["ai_display.clj" "choose-card" :placeholder "   Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'."]
-   ["ai_display.clj" "choose-value" :placeholder "   Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'."]
+   ["ai_display.clj" "choose-card" :placeholder "   Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value \"<text>\"'."]
+   ["ai_display.clj" "choose-value" :placeholder "   Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value \"<text>\"'."]
    ["ai_display.clj" "choose-value" :placeholder "`choose-value \"<label>\"`"]
    ["ai_display.clj" "fire-subs" :bare "      • Nothing left that `fire-subs` can resolve — `continue` closes your half of the window."]
    ["ai_display.clj" "join" :placeholder "   → 'list-lobbies' then 'join <game-id> <side>', or ./dev/reset.sh for a fresh game."]
@@ -402,6 +426,16 @@
 (def ^:private a-board {:corp {:credit 5} :runner {:credit 5}})
 
 (defn- printed [f & args] (with-out-str (apply f args)))
+
+(defmacro ^:private with-out-str-discarded
+  "Evaluate `body` with stdout swallowed, returning its VALUE. The surfaces in
+   this file are asserted on what they print; a handler's return map is read by
+   API callers instead, and an advisor pass found a round-2 MINOR that lived
+   only there."
+  [& body]
+  `(let [r# (volatile! nil)]
+     (with-out-str (vreset! r# (do ~@body)))
+     @r#))
 
 
 (deftest the-run-window-and-install-surfaces-name-no-answer-verb
@@ -527,6 +561,435 @@
                                         "Palisade" 0 1 [] numbered)))]]]
         (is (not (re-find answer-verbs out))
             (str label " names an answer verb for an unchecked prompt type: " out))))))
+
+
+(deftest the-recovery-arms-name-the-verb-the-prompt-actually-takes
+  ;; #340. Five recovery arms advised `choose <N>` for a prompt whose type the
+  ;; call site had not checked, and `choose-option!`'s SECOND cond arm refuses
+  ;; EVERY select prompt outright, index irrelevant. So the hint named the one
+  ;; verb that cannot work, in the place a seat reads only after it has already
+  ;; failed once — which is where an autonomous loop starts thrashing.
+  ;;
+  ;; THE FILED SITE LIST WAS INCOMPLETE, re-measured rather than taken: #340
+  ;; names three arms. `choose-labelled-value!` has THREE of its own —
+  ;; wrong-number and ambiguous as well as the no-match :else — and that
+  ;; function's docstring says in the same breath that `choose <N>` "is refused
+  ;; there as ambiguous". Two arms were advising against their own docstring.
+  ;;
+  ;; (#340 also states that #339 left these lines pinned in a "section 2b
+  ;; unquoted inventory". There is no such section, here or anywhere in the
+  ;; history: `mentions-in` matches only QUOTED command names, and all five of
+  ;; these spell `choose` bare, so the cluster was never covered. THAT IS
+  ;; STILL TRUE AFTER THIS CHANGE — section 2 cannot see any of the strings
+  ;; below, and widening its extractor is #349, deliberately not done here.
+  ;; This driven test is the only thing pinning them. Round 1 of this change
+  ;; carried a sentence here claiming section 2 had been widened; it had not,
+  ;; and both seats caught it.)
+  ;;
+  ;; WHICH VERB EACH ARM NAMES IS DECIDED BY WHAT THE ARM ALREADY PRINTED, not
+  ;; by the prompt type alone. Round 1 keyed all five on the type and both
+  ;; seats found the same consequence: :538 prints the closest LABEL and no
+  ;; index, so `choose <N>` there has no N to give, and the client's own #204
+  ;; steer says to answer by name anyway because lists renumber between
+  ;; renders. So:
+  ;;   :538       — a label is on screen and an index is NOT → name the label
+  ;;                verb unconditionally. Correct on both prompt types:
+  ;;                `press-choice!` works on any type.
+  ;;   :552       — both are on screen (its own expected string below pins
+  ;;                `0. Server 10` / `1. Server 12`), so this one rests on #204
+  ;;                alone: an index is a position in THIS render and some lists
+  ;;                renumber between calls, so name the label. Round 2, fable:
+  ;;                round 1 recorded the :538 reason for both, which was simply
+  ;;                false of :552 — the same class as the comment r1 caught.
+  ;;   :586       — the whole list is printed WITH indices and no single label
+  ;;                is "the closest" → the type-keyed verb.
+  ;;   :671, :791 — nothing is printed at all → `prompt` first, then the
+  ;;                type-keyed verb.
+  ;;
+  ;; Why a two-way BRANCH where #339 chose to name no verb: #339's surfaces
+  ;; face a three-way family (select / numbered / value-kind), so no verb is
+  ;; safe for all of it. The three arms that take the branch are reached only
+  ;; with a SEQUENTIAL non-empty :choices, which excludes the value-kind family
+  ;; (its :choices is a MAP) and, since round 2, the choice-less states as
+  ;; well. What remains is exactly the question `state/select-prompt-type?`
+  ;; answers.
+  (let [prompt-of (fn [prompt-type choices]
+                    {:prompt-type prompt-type :eid "e-1" :msg "Choose a server"
+                     :selectable [] :choices choices})
+        ;; "Server 1" against ["Server 10"] is the wrong-number arm; against
+        ;; ["Server 10" "Server 12"] it is the ambiguous arm (two distinct
+        ;; inexact hits); "bogus" against anything is the no-match :else.
+        near {:value "Server 10" :uuid "u-10"}
+        near-2 {:value "Server 12" :uuid "u-12"}
+        done {:value "Done" :uuid "u-done"}
+        label-verb "   → Give the FULL label: choose-value \"<label>\"\n"
+        drive (fn [prompt f & args]
+                (helpers/with-mock-state
+                 (helpers/mock-client-state :side "runner" :prompt prompt)
+                 (with-out-str (apply f args))))]
+
+    ;; ------------------------------------------------------------------
+    ;; Preconditions, driven against the real dispatcher. Without these the
+    ;; wording assertions below can all pass over a premise that has changed.
+    ;; ------------------------------------------------------------------
+    (testing "the premise: a bare index is refused on a select prompt, pinned WHOLE"
+      ;; Pinned whole rather than by substring, because round 2 found a defect
+      ;; INSIDE this very refusal that a substring probe could not see: with
+      ;; zero selectable cards it said "use choose-card <N>" — there being no
+      ;; card to index — and then printed a "Selectable cards:" heading with
+      ;; nothing under it. Found by the model consulted about a DIFFERENT
+      ;; finding, then driven against the real handler before being believed.
+      (is (= (str "⚠️  This is a SELECT prompt with no card you can pick — neither choose <N> nor choose-card <N> can answer it.\n"
+                  "    To press a meta-option below (e.g. stop selecting), use choose-value \"<label>\":\n"
+                  "      • Done\n")
+             (drive (prompt-of "select" [done]) ai-prompts/choose-option! 0))
+          "choose-option! no longer refuses a select prompt — #340's premise is gone"))
+
+    (testing "the select refusal's RETURN value matches what it printed"
+      ;; Advisor pass: every assertion on this arm captured stdout, so a return
+      ;; to :reason "Use choose-card for select prompts" — the round-2 MINOR —
+      ;; would not have been noticed. The reason is what an API caller reads.
+      (doseq [[label prompt] [["no pickable cards" (prompt-of "select" [done])]
+                              ["with a pickable card"
+                               (assoc (prompt-of "select" [done])
+                                      :selectable [{:cid "c-1" :title "Sure Gamble"}])]]]
+        (let [result (helpers/with-mock-state
+                      (helpers/mock-client-state :side "runner" :prompt prompt)
+                      (with-out-str-discarded (ai-prompts/choose-option! 0)))]
+          (is (= {:status :error :reason "Index refused on a select prompt"}
+                 (select-keys result [:status :reason]))
+              (str label ": " (pr-str result))))))
+
+    (testing "and a selectable list of nothing but PHANTOMS is not sent to choose-card"
+      ;; astra's round-2 MAJOR, which the first cut of this fix missed: the raw
+      ;; count said 1, so the arm said "use choose-card <N>", and
+      ;; `choose-card 0` then answered "Card resolution failed". A phantom is a
+      ;; CID absent from this seat's view — here, one that resolves against an
+      ;; empty board.
+      (let [phantom (assoc (prompt-of "select" [done]) :selectable ["cid-not-in-view"])
+            out (drive phantom ai-prompts/choose-option! 0)]
+        (is (str/includes? out "no card you can pick")
+            (str "a phantom-only selectable list still claims a pickable card: " out))
+        (is (not (re-find #"use choose-card <N>, not choose <N>" out))
+            (str "a phantom-only selectable list is steered to choose-card: " out))))
+
+    (testing "and that refusal WITH selectable cards still names choose-card"
+      ;; The differential control. A one-sided branch is satisfied by anything
+      ;; that always takes the same arm, so the populated case is driven too.
+      (let [populated (assoc (prompt-of "select" [done])
+                             :selectable [{:cid "c-1" :title "Sure Gamble"}])
+            out (drive populated ai-prompts/choose-option! 0)]
+        (is (str/includes? out "(1 selectable card(s)) — use choose-card <N>, not choose <N>.")
+            (str "the populated branch lost its verb: " out))
+        (is (str/includes? out "Selectable cards:")
+            (str "the populated branch lost its card list: " out))))
+
+    (testing "the other half of the premise: the non-select fixture IS answerable by index"
+      (with-redefs [ai-websocket-client-v2/send-message! (fn [_evt _data] true)
+                    ai-prompts/wait-for-prompt-change! (fn [_eid & _] true)
+                    ai-basic-actions/check-auto-end-turn! (fn [] nil)]
+        (let [out (drive (prompt-of "other" [done]) ai-prompts/choose-option! 0)]
+          (is (str/includes? out "✅ Chose:")
+              (str "the non-select fixture cannot be answered by index either, "
+                   "so naming `choose <N>` for it would be just as false: " out)))))
+
+    (testing "neither fixture is a value prompt, where NO verb below applies"
+      (is (nil? (ai-prompts/value-prompt-kind (prompt-of "select" [done]))))
+      (is (nil? (ai-prompts/value-prompt-kind (prompt-of "other" [done]))))
+      ;; The value-kind shapes are NOT a list of maps, which is what the
+      ;; helper's docstring used to say. A trace ceiling is a LONG and a credit
+      ;; prompt's :choices is the KEYWORD :credit. The Long is in the
+      ;; no-choices matrix below because it is not value-kind and so reaches
+      ;; the label path; :credit is NOT, because it routes to choose-primitive!
+      ;; before ever getting there. Asserted so the matrix cannot quietly start
+      ;; claiming otherwise.
+      (is (nil? (ai-prompts/value-prompt-kind {:prompt-type "other" :choices 5})))
+      (is (= :credit (ai-prompts/value-prompt-kind {:prompt-type "other" :choices :credit})))
+      (is (= :trace (ai-prompts/value-prompt-kind {:prompt-type "trace" :choices 5})))
+      (is (state/select-prompt-type? "select"))
+      (is (not (state/select-prompt-type? "other"))))
+
+    ;; ------------------------------------------------------------------
+    ;; The arms, pinned WHOLE. A token probe cannot see a false promise
+    ;; (#323 round 2), and these are recovery sentences — the wording is the
+    ;; deliverable.
+    ;; ------------------------------------------------------------------
+    (testing "choose-labelled-value!'s wrong-number arm names the label, on both types"
+      (doseq [prompt-type ["select" "other"]]
+        (is (= (str "❌ \"Server 1\" is not on offer here — nothing pressed.\n"
+                    "   The closest label names a different number:\n"
+                    "      Server 10\n"
+                    label-verb)
+               (drive (prompt-of prompt-type [near]) ai-prompts/choose-by-value! "Server 1"))
+            (str "wrong-number arm, prompt-type " prompt-type))))
+
+    (testing "choose-labelled-value!'s ambiguous arm keeps BOTH halves, type-keyed"
+      ;; Unlike the wrong-number arm, this one has printed the indices, so the
+      ;; index fallback is actionable and stays — an advisor pass drove a
+      ;; quote-carrying title where the LABEL half cannot be typed at all.
+      ;; Which verb the second half names is still the #340 question.
+      (doseq [[prompt-type verb] [["select" "choose-value \"<label>\""]
+                                  ["other" "choose <N>"]]]
+        (is (= (str "❌ \"Server 1\" matches 2 different choices — nothing pressed.\n"
+                    "   It could have meant:\n"
+                    "      0. Server 10\n"
+                    "      1. Server 12\n"
+                    "   → Give the full label, or press the one you meant with: " verb "\n")
+               (drive (prompt-of prompt-type [near near-2])
+                      ai-prompts/choose-by-value! "Server 1"))
+            (str "ambiguous arm, prompt-type " prompt-type))))
+
+    (testing "choose-labelled-value!'s no-match arm — #340's own driven case"
+      (is (= (str "❌ No choice matching \"bogus\" found\n"
+                  "Available choices:\n"
+                  "  0. Done\n"
+                  "   → Press the choice you meant with: choose-value \"<label>\"\n")
+             (drive (prompt-of "select" [done]) ai-prompts/choose-by-value! "bogus")))
+      (is (= (str "❌ No choice matching \"bogus\" found\n"
+                  "Available choices:\n"
+                  "  0. Done\n"
+                  "   → Press the choice you meant with: choose <N>\n")
+             (drive (prompt-of "other" [done]) ai-prompts/choose-by-value! "bogus"))))
+
+    (testing "choose-card!'s empty-selectable arm"
+      (is (= (str "❌ This prompt has text choices, not selectable cards.\n"
+                  "   → Use 'prompt' to see the choices, then: choose-value \"<label>\"\n"
+                  "   Current prompt type: select\n")
+             (drive (prompt-of "select" [done]) ai-prompts/choose-card! 0)))
+      (is (= (str "❌ This prompt has text choices, not selectable cards.\n"
+                  "   → Use 'prompt' to see the choices, then: choose <N>\n"
+                  "   Current prompt type: other\n")
+             (drive (prompt-of "other" [done]) ai-prompts/choose-card! 0))))
+
+    (testing "multi-choose!'s empty-selectable arm"
+      (is (= (str "❌ This prompt has text choices, not selectable cards.\n"
+                  "   → Use 'prompt' to see the choices, then: choose-value \"<label>\"\n"
+                  "   Current prompt type: select\n")
+             (drive (prompt-of "select" [done]) ai-prompts/multi-choose! "Done")))
+      (is (= (str "❌ This prompt has text choices, not selectable cards.\n"
+                  "   → Use 'prompt' to see the choices, then: choose <N>\n"
+                  "   Current prompt type: other\n")
+             (drive (prompt-of "other" [done]) ai-prompts/multi-choose! "Done"))))
+
+    ;; ------------------------------------------------------------------
+    ;; ROUND-2 MAJOR, found by BOTH seats and driven by both: these arms are
+    ;; reached with no choices to match a label against — a run-priority
+    ;; window, a waiting prompt, and no prompt at all — where the :else arm
+    ;; printed an EMPTY "Available choices:" list and then named a verb
+    ;; `choose-option!` refuses in those very states. No fixture here carried
+    ;; choices, which is how it passed.
+    ;; ------------------------------------------------------------------
+    (testing "a prompt with no choices gets no answering verb at all"
+      (doseq [[label prompt]
+              [["run-priority window" {:prompt-type "run" :msg "You are approaching Archives"
+                                       :eid "e-1"}]
+               ["waiting prompt" {:prompt-type "waiting" :msg "Waiting for Corp" :eid "e-1"}]
+               ["choices present but EMPTY" {:prompt-type "other" :msg "Pick one"
+                                             :eid "e-1" :choices []}]
+               ["choices a MAP, not a list" {:prompt-type "other" :msg "Pick one"
+                                             :eid "e-1" :choices {:some "map"}}]
+               ;; THE CASE THE ROUND-2 MAJOR WAS ABOUT, which the round-2
+               ;; fixture set still did not drive (advisor pass): a trace
+               ;; prompt arriving between `choose-by-value!`'s read and this
+               ;; function's re-read carries :choices as a LONG. Before the
+               ;; shape test moved above the matcher this threw
+               ;; "Don't know how to create ISeq from: java.lang.Long".
+               ["choices a LONG (trace ceiling)" {:prompt-type "other" :msg "Trace"
+                                                  :eid "e-1" :choices 5}]
+
+               ["no prompt at all" nil]]]
+        (is (= (str "❌ No labelled choices to match \"bogus\" against.\n"
+                    "   → Use 'prompt' to see what this window expects.\n")
+               (drive prompt ai-prompts/choose-by-value! "bogus"))
+            (str label))))
+
+    (testing "and the dispatcher really does refuse `choose` in those states"
+      ;; The premise of the round-2 finding, driven rather than asserted, for
+      ;; the two states that carry a live prompt.
+      (is (str/includes? (drive {:prompt-type "run" :msg "r" :eid "e-1"}
+                                ai-prompts/choose-option! 0)
+                         "'choose' does not apply here"))
+      (is (str/includes? (drive {:prompt-type "waiting" :msg "w" :eid "e-1"}
+                                ai-prompts/choose-option! 0)
+                         "'choose' does not apply here"))
+      (is (str/includes? (drive nil ai-prompts/choose-option! 0)
+                         "no prompt is pending for you")))
+
+    ;; ------------------------------------------------------------------
+    ;; One absence sweep over every output a refused verb could creep back
+    ;; into, so a regression fails here even if that arm's own equality case
+    ;; was updated to match it.
+    ;; ------------------------------------------------------------------
+    (testing "no recovery on a select or choice-less prompt names a refused verb"
+      (doseq [[label out]
+              [["wrong-number/select" (drive (prompt-of "select" [near])
+                                             ai-prompts/choose-by-value! "Server 1")]
+               ["ambiguous/select" (drive (prompt-of "select" [near near-2])
+                                          ai-prompts/choose-by-value! "Server 1")]
+               ["no-match/select" (drive (prompt-of "select" [done])
+                                         ai-prompts/choose-by-value! "bogus")]
+               ["choose-card/select" (drive (prompt-of "select" [done])
+                                            ai-prompts/choose-card! 0)]
+               ["multi-choose/select" (drive (prompt-of "select" [done])
+                                             ai-prompts/multi-choose! "Done")]
+               ["run window" (drive {:prompt-type "run" :msg "r" :eid "e-1"}
+                                    ai-prompts/choose-by-value! "bogus")]
+               ["waiting prompt" (drive {:prompt-type "waiting" :msg "w" :eid "e-1"}
+                                        ai-prompts/choose-by-value! "bogus")]
+               ["no prompt" (drive nil ai-prompts/choose-by-value! "bogus")]]]
+        ;; `choose-card <N>` is refused on the select rows too: those arms are
+        ;; reached BECAUSE :selectable is empty, so there is no card to index.
+        (is (not (re-find #"choose <N>|choose-card <N>" out))
+            (str label " advises a verb this prompt refuses: " out))))))
+
+
+(deftest no-printed-string-spells-a-text-capable-placeholder-unquoted
+  ;; #341, generalised. The defect was `'choose-value <text>'` on the
+  ;; most-copied advisory line: `dev/send_command`'s choose-value arm reads ONE
+  ;; positional argument, so a seat substituting a multi-word label loses
+  ;; everything after the first space — silently, and plausibly, because a
+  ;; leading word like "Server" or "Sure" is often a real prefix.
+  ;;
+  ;; Pinning the two fixed lines individually is not enough, and a review seat
+  ;; measured why: it mutated the THIRD house-standard line
+  ;; (`ai_display.clj`'s diagnose-blocker surface, which was already correct)
+  ;; back to the unquoted spelling and the whole namespace stayed green — no
+  ;; test named that string. Section 2 cannot cover it either: the line spells
+  ;; `choose-value` bare, and `mentions-in` requires an opening quote (#349).
+  ;;
+  ;; So this is a shape rule over every printed string instead, which needs no
+  ;; list to maintain and catches the next site as well as these three. It uses
+  ;; the same reader as section 2, so comments and docstrings cannot satisfy or
+  ;; trip it.
+  (let [;; `choose-value`, then an optional opening quote, a <slot>, and an
+        ;; optional CLOSING quote. Round 2, astra: the first cut checked only
+        ;; the opening one, so it passed `choose-value \"<text>` — which is
+        ;; unrunnable as printed — after a seat removed just the closing
+        ;; quote. Both or neither.
+        re #"choose-value\s+(\"?)<([^>]*)>(\"?)"
+        ;; A number is the one slot that needs no quotes: it cannot contain a
+        ;; space, so the shell cannot split it. Everything else a seat
+        ;; substitutes here — a card title, a server name, a button label — can
+        ;; and usually does.
+        space-free #{"number"}
+        scanned (for [f (ai-source-files)
+                      s (distinct (mapcat printed-strings
+                                          (sweep/read-forms (.getPath f) (slurp f))))
+                      m (re-seq re s)]
+                  [(.getName f) m s])
+        ;; ONE predicate, used by the corpus scan AND by the two-way test of
+        ;; the needle below. They were two copies for one round and promptly
+        ;; disagreed: the corpus rule was tightened and the test's copy was
+        ;; not, so the tightening's own assertion failed. A rule with a second
+        ;; copy is the defect class this whole file is about.
+        ;;
+        ;; A <number> needs no quotes, but ONE quote is not "no quotes" — an
+        ;; advisor pass rewrote the numeric advice to `choose-value \"<number>`
+        ;; and every assertion passed, because the exception skipped the check
+        ;; entirely. Bash cannot run that line either.
+        offending? (fn [open slot close]
+                     (if (space-free slot)
+                       (not= open close)                      ; unmatched quote
+                       (not (and (= "\"" open) (= "\"" close)))))
+        offenders (for [[file [_ open slot close] s] scanned
+                        :when (offending? open slot close)]
+                    [file slot s])]
+    (is (empty? offenders)
+        (str "a printed string offers `choose-value <" "slot>` with no inner "
+             "quotes for a slot that can contain a space. send_command reads "
+             "ONE positional argument, so a seat copying this loses everything "
+             "after the first space (#341). Spell it choose-value \"<slot>\". "
+             (pr-str (vec offenders))))
+
+    ;; THE CORPUS, not just the needle. Round 2, fable: the round-1 comment
+    ;; claimed this "cannot pass by matching nothing", and the only thing
+    ;; asserted was the needle against three inline literals — an emptied or
+    ;; moved `ai-source-files` would yield zero offenders and pass. So assert
+    ;; the scan actually found the real mentions it is here to watch.
+    (testing "the scan reaches a corpus that contains the mentions it guards"
+      (is (<= 3 (count scanned))
+          (str "the scan found almost nothing, so `empty? offenders` says "
+               "nothing about the tree: " (pr-str (vec scanned))))
+      ;; An advisor pass narrowed `ai-source-files` to ai_display.clj alone and
+      ;; every assertion still passed, silently dropping the auto-end surface
+      ;; from the guard. A count cannot see that; the FILE SET can. Derived
+      ;; from the directory rather than listed, so it is not a second
+      ;; hand-maintained inventory (#324's defect).
+      (is (= (set (map #(.getName %)
+                       (filter #(str/ends-with? (.getName %) ".clj")
+                               (file-seq (io/file "dev/src/clj")))))
+             (set (map #(.getName %) (ai-source-files))))
+          "ai-source-files no longer covers every .clj under dev/src/clj")
+      (is (some (fn [[_ [_ _ slot _] _]] (= "number" slot)) scanned)
+          "the legitimate <number> mentions are gone from the corpus")
+      (is (some (fn [[_ [_ open _ close] _]] (and (= "\"" open) (= "\"" close))) scanned)
+          "no correctly-quoted mention is in the corpus either"))
+
+    ;; MEASURED LIMIT, stated rather than left to be found: this cannot see a
+    ;; placeholder SPLIT ACROSS STRING LITERALS. fable mutated
+    ;; `ai_display.clj` to `(str "… choose-value " "<text>")` and the
+    ;; namespace stayed green, and `ai_display.clj`'s #204 steer already builds
+    ;; its verb and placeholder from separate literals, so the house style has
+    ;; that shape. Closing it needs the walker to concatenate adjacent literals
+    ;; inside a `str`, which is a change to section 2's reader, not to this
+    ;; rule. Not fixed; the claim is narrowed to a placeholder written in ONE
+    ;; literal.
+    (testing "the needle finds what it should and spares what it should"
+      (let [offends? (fn [line]
+                       (seq (for [[_ open slot close] (re-seq re line)
+                                  :when (offending? open slot close)]
+                              slot)))]
+        (is (offends? "then 'choose-value <text>'")
+            "the needle no longer sees the defect it was written for")
+        (is (offends? "then choose-value \"<text>")
+            "a MISSING CLOSING quote is not flagged — astra's round-2 mutant")
+        (is (offends? "then choose-value <text>\"")
+            "a missing OPENING quote is not flagged")
+        (is (not (offends? "then choose-value \"<text>\""))
+            "the FIXED spelling is being flagged")
+        (is (not (offends? "→ choose-value <number>, then continue"))
+            "the legitimate <number> form is being flagged")
+        (is (offends? "→ choose-value \"<number>, then continue")
+            "an UNMATCHED quote on <number> is not flagged — the advisor's mutant")))))
+
+
+(deftest the-two-selector-steer-agrees-with-the-one-definition
+  ;; The two literals at ai_display.clj:3078 stay literal so section 2's static
+  ;; inventory can still see them (see the comment there). The cost of a copy is
+  ;; drift, so the copy is pinned AGAINST `core/choices-answer-verb` here rather
+  ;; than merely against itself: if the one definition changes and this surface
+  ;; does not, this fails.
+  (doseq [prompt-type ["select" "other"]]
+    (let [prompt {:prompt-type prompt-type
+                  :msg "Choose a card"
+                  :eid "e-1"
+                  :choices [{:value "Done" :uuid "u-done"}]
+                  :selectable [{:cid "c-1" :title "Sure Gamble"}]}
+          out (with-out-str
+                (ai-display/show-prompt-detailed
+                 {:side "runner"
+                  :gameid "g-1"
+                  :game-state {:active-player "runner"
+                               :runner {:credit 5 :click 3 :hand [] :rig {}
+                                        :prompt-state prompt}
+                               :corp {:credit 5 :servers {}}}}))
+          verb (str "`" (ai-core/choices-answer-verb prompt-type) "`")]
+      ;; Precondition: this really is the TWO-selector branch, which is the one
+      ;; that names a verb per block. Without it the assertion below passes on
+      ;; any output that merely fails to contradict it.
+      (is (str/includes? out "This prompt has TWO selectors")
+          (str "fixture no longer reaches the two-selector steer for "
+               prompt-type ": " out))
+      (is (str/includes? out (str "Choices block below → use " verb))
+          (str "the inline copy has drifted from core/choices-answer-verb for "
+               prompt-type " (expected " verb "): " out))
+      ;; And the refused verb is not offered for the Choices block. Scoped to
+      ;; that line: `choose-card <N>` is correct on the SELECTABLE line here,
+      ;; so an output-wide absence sweep would be wrong.
+      (when (state/select-prompt-type? prompt-type)
+        (is (not (str/includes? out "Choices block below → use `choose <N>`"))
+            (str "a select prompt's Choices block is steered to a refused "
+                 "verb: " out))))))
 
 
 (deftest the-ambiguous-states-name-no-resync-at-all

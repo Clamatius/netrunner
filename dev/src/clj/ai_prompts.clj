@@ -231,16 +231,44 @@
       ;; keyword form — which now matters more, because a missed :select would
       ;; fall into the choice-less arm added below rather than into this warning.
       (state/select-prompt-type? prompt-type)
-      (let [selectable (:selectable prompt)]
-        (println (format "⚠️  This is a SELECT prompt (%d selectable card(s)) — use choose-card <N>, not choose <N>."
-                        (count selectable)))
+      (let [selectable (:selectable prompt)
+            ;; Resolve ONCE and decide from :pickable, not from the raw count.
+            ;;
+            ;; Round 2, found by the model consulted about a different finding
+            ;; and then driven here: with ZERO selectable cards this arm still
+            ;; said "use choose-card <N>", which is wrong on its face — there
+            ;; is no card to index — and then printed a "Selectable cards:"
+            ;; heading with nothing under it.
+            ;;
+            ;; Round 2 again, astra, who drove the case the first fix missed:
+            ;; :selectable can be NON-empty while every entry is a PHANTOM, a
+            ;; CID absent from this seat's view. The raw count said 1, so the
+            ;; arm said "use choose-card <N>", and `choose-card 0` answered
+            ;; "Card resolution failed". `resolve-selectable` is the thing that
+            ;; already classifies pickable from phantom, and this arm already
+            ;; called it to print the list — so one call feeds both decisions
+            ;; rather than a second, cruder notion of "has cards" beside it.
+            resolved (core/resolve-selectable selectable)
+            pickable (:pickable resolved)]
+        (if (seq pickable)
+          (println (format "⚠️  This is a SELECT prompt (%d selectable card(s)) — use choose-card <N>, not choose <N>."
+                           (count pickable)))
+          (println "⚠️  This is a SELECT prompt with no card you can pick — neither choose <N> nor choose-card <N> can answer it."))
         (when (seq choices)
           (println "    To press a meta-option below (e.g. stop selecting), use choose-value \"<label>\":")
           (doseq [[i c] (map-indexed vector choices)]
             (println (format "      • %s" (:value c)))))
-        (println "    Selectable cards:")
-        (core/print-selectable! (core/resolve-selectable selectable) "      ")
-        (core/with-cursor {:status :error :reason "Use choose-card for select prompts"}))
+        (when (seq selectable)
+          (println "    Selectable cards:")
+          ;; Kept on :selectable, not :pickable — print-selectable! carries the
+          ;; phantom warning line, and a prompt of nothing but phantoms is
+          ;; exactly when a seat needs to be told that.
+          (core/print-selectable! resolved "      "))
+        ;; One reason, true of both branches. astra (r2 MINOR): the branch that
+        ;; has just said choose-card cannot answer was still returning
+        ;; "Use choose-card for select prompts" to an API caller, which the
+        ;; whole-output test cannot see. Sole consumer is this call site.
+        (core/with-cursor {:status :error :reason "Index refused on a select prompt"}))
 
       choice-uuid
       (press-choice! choice)
@@ -519,8 +547,18 @@
         side-kw (when side (keyword (clojure.string/lower-case side)))
         prompt (get-in client-state [:game-state side-kw :prompt-state])
         choices (:choices prompt)
-        ambiguous (choice-match-ambiguity choices value-text)
-        candidate-idx (when-not ambiguous (choice-match-index choices value-text))
+        ;; SHAPE FIRST, before the matcher touches :choices. Round 2, astra:
+        ;; the refusal arm below was in the right place but these two bindings
+        ;; were not — it drove :choices as a Long (a trace prompt arriving
+        ;; between `choose-by-value!`'s own read of the prompt and this
+        ;; function's re-read of it) and got
+        ;;   Don't know how to create ISeq from: java.lang.Long
+        ;; out of `choice-match-ambiguity`, BEFORE the cond could refuse it.
+        ;; Two reads of one state, which is #97's shape.
+        labelled? (and (sequential? choices) (seq choices))
+        ambiguous (when labelled? (choice-match-ambiguity choices value-text))
+        candidate-idx (when (and labelled? (not ambiguous))
+                        (choice-match-index choices value-text))
         ;; A named number that is not the label's number is a server that is
         ;; not on offer, not a misspelling of one. Refuse it. (Round 3.)
         wrong-number (when candidate-idx
@@ -529,13 +567,46 @@
                            c)))
         matching-idx (when-not wrong-number candidate-idx)]
     (cond
+      ;; NOTHING TO MATCH A LABEL AGAINST. Both #340 round-1 seats drove this
+      ;; independently: a run-priority window, a waiting prompt and NO prompt
+      ;; at all all reach the arms below, where the :else arm printed an empty
+      ;; "Available choices:" list and then named a verb `choose-option!`
+      ;; refuses in exactly those states ("'choose' does not apply here").
+      ;;
+      ;; FIRST arm rather than a branch inside :else, so the wrong-number and
+      ;; ambiguous arms inherit it too. That is what makes
+      ;; `core/choices-answer-verb`'s stated precondition TRUE at every call
+      ;; site instead of merely documented there — my own round-1 finding was
+      ;; that the docstring claimed more than the callers established.
+      ;;
+      ;; The advice names no answering verb and does not say which state this
+      ;; is: `prompt` is correct for all three, and the three differ in what
+      ;; comes next (continue / wait / nothing pending). `choose-option!`
+      ;; already discriminates them for its own verb; duplicating that cond
+      ;; here would be a second definition of it.
+      (not labelled?)
+      (do
+        (println (format "❌ No labelled choices to match \"%s\" against." value-text))
+        (println "   → Use 'prompt' to see what this window expects.")
+        (core/with-cursor {:status :error :reason "Prompt has no choices"}))
+
       wrong-number
       (do
         (println (format "\u274c \"%s\" is not on offer here \u2014 nothing pressed."
                          value-text))
         (println "   The closest label names a different number:")
         (println (str "      " (core/format-choice wrong-number)))
-        (println "   \u2192 Give the full label, or press by index with: choose <N>")
+        ;; MEASURED LIMIT (astra, round 2), not fixed here: a title carrying
+        ;; LITERAL double quotes — Cerberus "Lady" H1 is a real card — cannot be
+        ;; substituted into these quotes as printed. Bash folds
+        ;; `choose-value "Cerberus "Lady" H1"` into the single word
+        ;; `Cerberus Lady H1`. Usually that matches nothing and the client says
+        ;; so. NOT ALWAYS, and a draft here claimed otherwise: an advisor pass
+        ;; drove a third option named `Cerberus Lady H1 (other)` and the
+        ;; stripped argument PRESSED IT. So this is a wrong-press path, not
+        ;; merely an unusable hint. Filed as #351; the index fallback on the
+        ;; ambiguous arm below is what a seat can still reach for.
+        (println "   \u2192 Give the FULL label: choose-value \"<label>\"")
         (core/with-cursor {:status :error :reason "Named number is not on offer"}))
 
       ;; #204: press nothing rather than guess. Guessing here is how the
@@ -549,7 +620,17 @@
         (doseq [[idx choice] (map-indexed vector choices)]
           (when (some #(= % (normalize-choice-text (choice-match-text choice))) ambiguous)
             (println (str "      " idx ". " (core/format-choice choice)))))
-        (println "   → Give the full label, or press by index with: choose <N>")
+        ;; BOTH halves here, unlike the wrong-number arm above: this one
+        ;; prints the candidates WITH their indices, so the index fallback is
+        ;; actionable — and an advisor pass drove why that matters. With titles
+        ;; carrying literal double quotes (Cerberus "Lady" H1 and Cerberus
+        ;; "Rex" H2 are both real cards) the label path cannot be typed from
+        ;; this advice at all, and the index still can. Round 2 removed the
+        ;; index half, which over-corrected a round-1 finding that had only
+        ;; asked for the LABEL half to come back. Type-keyed, because
+        ;; `choose <N>` is refused on a select prompt — the whole of #340.
+        (println (str "   → Give the full label, or press the one you meant with: "
+                      (core/choices-answer-verb (:prompt-type prompt))))
         (core/with-cursor {:status :error :reason "Ambiguous choice label"}))
 
       matching-idx
@@ -583,7 +664,7 @@
         (println "Available choices:")
         (doseq [[idx choice] (map-indexed vector choices)]
           (println (str "  " idx ". " (core/format-choice choice))))
-        (println "   → Press by index instead with: choose <N>")
+        (println (str "   → Press the choice you meant with: " (core/choices-answer-verb (:prompt-type prompt))))
         (core/with-cursor {:status :error :reason "No matching choice"})))))
 
 (defn choose-by-value!
@@ -668,7 +749,7 @@
        (do
          (if (and prompt (sequential? (:choices prompt)) (seq (:choices prompt)))
            (do (println "❌ This prompt has text choices, not selectable cards.")
-               (println "   → Use: choose <N>  (or choose-value \"<text>\")"))
+               (println (str "   → Use 'prompt' to see the choices, then: " (core/choices-answer-verb (:prompt-type prompt)))))
            (println "❌ No selectable cards in current prompt"))
          (when prompt
            (println (format "   Current prompt type: %s" (:prompt-type prompt))))
@@ -788,7 +869,7 @@
       (do
         (if (and prompt (sequential? (:choices prompt)) (seq (:choices prompt)))
           (do (println "❌ This prompt has text choices, not selectable cards.")
-              (println "   → Use: choose <N>  (or choose-value \"<text>\")"))
+              (println (str "   → Use 'prompt' to see the choices, then: " (core/choices-answer-verb (:prompt-type prompt)))))
           (println "❌ No selectable cards in current prompt"))
         (when prompt
           (println (format "   Current prompt type: %s" (:prompt-type prompt))))

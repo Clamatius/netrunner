@@ -3065,7 +3065,17 @@
         ;; there — they're pressed by name via `choose-value`. Only a non-select
         ;; prompt (e.g. Mutual Favor's "other") takes `choose <N>`. (issue #40,
         ;; codex review of PR #41)
-        (let [choices-verb (if (state/select-prompt-type? (:prompt-type prompt))
+        (let [;; NOT routed through `core/choices-answer-verb`, which makes this
+              ;; same two-way choice and was extracted FROM here (#340). The
+              ;; literals stay literal on purpose: section 2's inventory reads
+              ;; STATIC strings, so replacing these with a call deletes two
+              ;; pinned rows and the guard goes blind to the verb this surface
+              ;; prints — #339's F12 in miniature, where swapping a literal for
+              ;; a call put a broken sentence back on stdout with every check
+              ;; still green. The function is for the arms that made NO choice;
+              ;; `the-two-selector-steer-agrees-with-the-one-definition` pins
+              ;; these two against it so the copies cannot drift apart.
+              choices-verb (if (state/select-prompt-type? (:prompt-type prompt))
                              "`choose-value \"<label>\"`"
                              "`choose <N>`")]
           (when (and has-choices has-selectable)
@@ -3873,7 +3883,24 @@
           :else
           (do
             (println "   ⛔ Answer this prompt FIRST — the actions below are blocked until you resolve it.")
-            (println "   Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'.")))))
+                        ;; THE VERB LIST IS #350's, AND NO STATIC ORDER FIXES IT. Round 2 seats
+            ;; measured that on a Done-only select prompt the first two verbs are
+            ;; refused, in the order a seat tries them, so this list was reordered to
+            ;; lead with `choose-value "<text>"` on the grounds that it is correct in
+            ;; the most states. An advisor pass then drove the state that disproves
+            ;; that: with one SELECTABLE card and EMPTY :choices, `choose-value`
+            ;; leads and is refused, and `choose-card <N>` — last in the list — is the
+            ;; answer. These surfaces span both shapes, so every fixed order is first-
+            ;; wrong somewhere. The reorder was taken back out; the order here is the
+            ;; one that predates this change.
+            ;;
+            ;; Deleting the list instead — #339's answer for its own surfaces, and what
+            ;; a round-2 seat recommended — was also checked and rejected: `prompt`
+            ;; prints no verb AT ALL for a select prompt with no selectable cards
+            ;; (show-prompt-detailed names one only `when has-selectable`), driven.
+            ;; That renderer gap is what #350 actually needs; this line is downstream
+            ;; of it. The only thing this change does here is quote the placeholder.
+(println "   Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value \"<text>\"'.")))))
 
     ;; Playable hand cards
     (let [blocked? (boolean (or (:prompt-state my-state) (first (:prompt my-state))))
@@ -4089,7 +4116,24 @@
         (println "   → Owner: YOU. Resolve it before any other action.")
         (println (if (prompts/value-prompt-kind prompt)
                    (str "   → Use: " (value-prompt-description cs prompt))
-                   "   → Use: prompt (see choices), then choose <N> / choose-card <N> / choose-value \"<text>\"")))
+                                      ;; THE VERB LIST IS #350's, AND NO STATIC ORDER FIXES IT. Round 2 seats
+                   ;; measured that on a Done-only select prompt the first two verbs are
+                   ;; refused, in the order a seat tries them, so this list was reordered to
+                   ;; lead with `choose-value "<text>"` on the grounds that it is correct in
+                   ;; the most states. An advisor pass then drove the state that disproves
+                   ;; that: with one SELECTABLE card and EMPTY :choices, `choose-value`
+                   ;; leads and is refused, and `choose-card <N>` — last in the list — is the
+                   ;; answer. These surfaces span both shapes, so every fixed order is first-
+                   ;; wrong somewhere. The reorder was taken back out; the order here is the
+                   ;; one that predates this change.
+                   ;;
+                   ;; Deleting the list instead — #339's answer for its own surfaces, and what
+                   ;; a round-2 seat recommended — was also checked and rejected: `prompt`
+                   ;; prints no verb AT ALL for a select prompt with no selectable cards
+                   ;; (show-prompt-detailed names one only `when has-selectable`), driven.
+                   ;; That renderer gap is what #350 actually needs; this line is downstream
+                   ;; of it. The only thing this change does here is quote the placeholder.
+"   → Use: prompt (see choices), then choose <N> / choose-card <N> / choose-value \"<text>\"")))
 
       ;; Passive prompt during a run = a priority / paid-ability window. The next
       ;; action is `continue`, NOT `choose`. This is the branch that used to be
