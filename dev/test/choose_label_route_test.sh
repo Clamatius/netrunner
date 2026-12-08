@@ -29,6 +29,12 @@ export HEARTBEAT_DIR="$TMP/heartbeats" SEND_COMMAND_LOG="$TMP/commands.log"
 # `sync-verdict!` is answered as a preflight and stays unlogged.
 cat > "$TMP/eval" <<'STUB' || exit 1
 #!/usr/bin/env bash
+# EVERY invocation, in both call forms, before any dispatch on shape. The
+# ACTION_LOG below deliberately omits the connection preflight (it answers
+# ensure-connected!/sync-verdict! without logging), so "sends nothing" there
+# cannot tell "refused before touching the backend" from "refused after
+# reconnecting and resyncing". An advisor pass drove exactly that difference.
+printf 'call\n' >> "$ALL_LOG"
 if [[ "${1:-}" == "--stdin" ]]; then
     expr="$(cat)"
     printf '%s %s|%s\n' "${2:-<none>}" "${3:-<none>}" "$expr" >> "$ACTION_LOG"
@@ -67,8 +73,9 @@ check() {
 run_command() {
     local side="$1"
     shift
-    export ACTION_LOG="$TMP/actions.log"
+    export ACTION_LOG="$TMP/actions.log" ALL_LOG="$TMP/all.log"
     : > "$ACTION_LOG"
+    : > "$ALL_LOG"
     NR_NO_AUTO_PROMPT=0 SHOW_LAST_LOG=0 AI_EVAL="$TMP/eval" \
         "$SEND_CMD" "$side" "$@" > "$TMP/output" 2>&1
     code=$?
@@ -77,6 +84,8 @@ run_command() {
     # positional call) changes this string and fails the comparison. The
     # expected value is multi-line, so it pins ORDER too.
     actions="$(cat "$ACTION_LOG")"
+    # How many times the backend was invoked AT ALL, preflight included.
+    calls="$(wc -l < "$ALL_LOG" | tr -d ' ')"
 }
 run_choice() { run_command "$1" choose "$2"; }
 # after_action's prompt read. execute() wraps a display-shaped expression in
@@ -381,6 +390,37 @@ STUB_CHOOSE_STATUS=1 run_choice runner 'R&D'
 [[ "$code" -ne 0 ]] && code=nonzero
 check 'backend-refusal-exits-nonzero' "$code" 'nonzero'
 check 'backend-refusal-sends-nothing-else' "$actions" 'runner 7889|(ai-actions/choose-by-value! "R&D")'
+
+# #341 ROOT, found by two review seats on different vendors. Both arms read
+# `${1}` and dropped the rest, so an unquoted multi-word label silently
+# truncated: `choose Sure Gamble` reached the client as "Sure", rc=0, no
+# warning. "Sure" is a real prefix, so the matcher often pressed SOMETHING.
+#
+# Driven both ways per verb, because a refusal that fires on everything is not
+# a refusal: the quoted form must still arrive WHOLE, and that is the row
+# directly above (`quoted-label-is-one-string`) plus the pair here.
+for verb in choose choose-value; do
+    run_command runner "$verb" Sure Gamble
+    [[ "$code" -ne 0 ]] && code=nonzero
+    check "$verb-extra-positional-exits-nonzero" "$code" 'nonzero'
+    # Nothing sent: a truncated press is worse than no press, and this is
+    # exactly where a dispatcher is tempted to send its best guess.
+    check "$verb-extra-positional-sends-nothing" "$actions" ''
+    # ... and did not reach the backend at all: arguments are validated before
+    # ensure_connection, so a malformed command cannot reconnect or resync on
+    # its way to being refused.
+    check "$verb-extra-positional-never-calls-the-backend" "$calls" '0'
+    grep -q 'must be quoted' "$TMP/output"
+    check "$verb-extra-positional-says-to-quote" "$?" '0'
+
+    run_command runner "$verb" 'Sure Gamble'
+    check "$verb-quoted-multiword-exits" "$code" '0'
+    [[ "$calls" -gt 0 ]] && calls=some
+    check "$verb-quoted-multiword-does-call-the-backend" "$calls" 'some'
+    check "$verb-quoted-multiword-arrives-whole" "$actions" \
+        'runner 7889|(ai-actions/choose-by-value! "Sure Gamble")
+runner 7889'"$PROMPT_READ"
+done
 
 if ((fail)); then
     printf 'FAIL: %d choice routing assertion(s)\n' "$fail"

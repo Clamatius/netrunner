@@ -133,13 +133,49 @@ assert_contains "full help" "$full" "choose-value 3"
 assert_contains "full help" "$full" 'choose-value "Sure Gamble"'
 for role in runner corp; do
     out="$("$SEND_CMD" "$role" help 2>&1)"
-    count="$(awk '/^  choose-value <value> / {n++} END {print n+0}' <<<"$out")"
+    # Quoted placeholder, pinned deliberately: send_command's choose-value arm
+    # reads ONE positional argument, so a seat copying this signature with a
+    # multi-word label loses everything after the first space (#341). A review
+    # seat drove it: `choose-value Sure Gamble` reaches the client as
+    # (ai-actions/choose-by-value! "Sure").
+    count="$(awk '/^  choose-value "<value>" / {n++} END {print n+0}' <<<"$out")"
     if [[ "$count" == 1 ]]; then
         pass "$role help: choose-value appears once under Prompts"
     else
         fail "$role help: expected one choose-value entry, got $count"
     fi
 done
+# #341: all THREE choose-value placeholders carry inner quotes. Only the
+# compact-help one was pinned; two review seats each reverted the other two
+# alone and all 78 assertions stayed green. Asserted against the SOURCE because
+# the usage error sits behind ensure_connection and cannot be reached in this
+# harness, and because the full-help signature is a wording contract either way.
+src="$(cat "$SEND_CMD")"
+assert_contains "source: compact help signature" "$src" 'choose-value "<value>"  Answer'
+assert_contains "source: full help signature" "$src" 'choose-value "<value>" - Answer'
+assert_contains "source: missing-argument usage" "$src" 'choose-value \"<value>\"'
+# `choose` is NOT quoted, deliberately, and this is the record of why: an
+# advisor pass drove Top Hat, whose choice labels are "1".."5", and showed that
+# `choose "1"` routes to INDEX 1 and accesses the SECOND card — send_command
+# classifies the argument with ^[0-9]+$ AFTER the shell has eaten the quotes.
+# So `choose <N|"text">` would promise that quoting selects the label path, and
+# it does not. A quoted signature was added here and then taken back out.
+# What protects `choose` is the extra-positional refusal below, which makes a
+# multi-word label fail LOUDLY instead of truncating. The residual ambiguity
+# between an index and an all-digit label is #204's, handled where it bites
+# (ai_display.clj names choose-value when any label is all digits).
+assert_contains "source: compact choose signature stays unquoted" "$src" 'choose <N|text>  Choose'
+
+# ABSENCE, because the three assertions above only prove the right rows EXIST.
+# An advisor pass added a second, unquoted `choose-value <value>` row to the
+# compact help in a copy and all 84 assertions passed: nothing forbade it.
+bad="$(grep -c 'choose-value <' "$SEND_CMD" || true)"
+if [[ "$bad" == 0 ]]; then
+    pass "source: no unquoted choose-value placeholder anywhere"
+else
+    fail "source: $bad unquoted 'choose-value <' placeholder(s) — a multi-word label typed from one of those truncates at the first space (#341)"
+fi
+
 cv="$("$SEND_CMD" corp help choose-value 2>&1)"
 assert_contains "help choose-value" "$cv" "Answer trace, number"
 

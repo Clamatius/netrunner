@@ -538,7 +538,7 @@ ${role_running}
 
 ${GREEN}Prompts:${NC}
   choose <N|text>  Choose option by index (0 = first) or label text
-  choose-value <value>  Answer a number/trace/credit/counter prompt with a number,
+  choose-value "<value>"  Answer a number/trace/credit/counter prompt with a number,
                         name a card with its exact title, or press a labeled option
   choose-card <N>  Select card N from selectable cards
 
@@ -775,7 +775,7 @@ ${GREEN}Running:${NC}
 ${GREEN}Prompts:${NC}
   choose <N|text> - Choose option N from prompt (0 = first option), or by
                         label text (same matching as choose-value)
-  choose-value <value> - Answer trace, number, credit, counter prompts with a
+  choose-value "<value>" - Answer trace, number, credit, counter prompts with a
                         number (e.g., choose-value 3); name a card with its
                         exact title (e.g., choose-value "Sure Gamble"); or
                         match a choice label (e.g., "Yes", "Steal").
@@ -2189,9 +2189,24 @@ case "$COMMAND" in
 
     # Prompts
     choose)
-        ensure_connection
         CHOICE="${1:-}"
         [[ -z "$CHOICE" ]] && error "Usage: ./dev/send_command $CLIENT_NAME choose <index-or-label>"
+        shift
+        # ONE positional, and say so LOUDLY. Both arms read `${1}` and drop the
+        # rest, so `choose Sure Gamble` reached the client as "Sure" with
+        # rc=0 and no warning — a real prefix, so the matcher often presses
+        # SOMETHING, just not what the seat meant (#341). Driven by two review
+        # seats on different vendors. `choose-card` has refused extra
+        # positionals since 35a415528 (#110); this is that same refusal, not a
+        # new idea, and it is a refusal rather than joining "$@" (which #341
+        # raises and declines) so the seat is told instead of guessed for.
+        # Validated BEFORE ensure_connection: an advisor pass drove the old
+        # order and the refusal arrived only after the connection and
+        # sync-verdict evals had run, and under a `game-gone` verdict the
+        # quote correction never printed at all. A malformed command must not
+        # reconnect or resync before it is refused.
+        [[ $# -gt 0 ]] && error "choose takes ONE argument and got more — a label containing spaces must be quoted. First extra argument: $1"
+        ensure_connection
         if is_num "$CHOICE"; then
             CHOICE="$NUM_ARG"
             info "Choosing option $CHOICE..."
@@ -2212,9 +2227,24 @@ case "$COMMAND" in
         ;;
 
     choose-value)
-        ensure_connection
         VALUE="${1:-}"
-        [[ -z "$VALUE" ]] && error "Usage: ./dev/send_command $CLIENT_NAME choose-value <value>"
+        [[ -z "$VALUE" ]] && error "Usage: ./dev/send_command $CLIENT_NAME choose-value \"<value>\""
+        shift
+        # ONE positional, and say so LOUDLY. Both arms read `${1}` and drop the
+        # rest, so `choose-value Sure Gamble` reached the client as "Sure" with
+        # rc=0 and no warning — a real prefix, so the matcher often presses
+        # SOMETHING, just not what the seat meant (#341). Driven by two review
+        # seats on different vendors. `choose-card` has refused extra
+        # positionals since 35a415528 (#110); this is that same refusal, not a
+        # new idea, and it is a refusal rather than joining "$@" (which #341
+        # raises and declines) so the seat is told instead of guessed for.
+        # Validated BEFORE ensure_connection: an advisor pass drove the old
+        # order and the refusal arrived only after the connection and
+        # sync-verdict evals had run, and under a `game-gone` verdict the
+        # quote correction never printed at all. A malformed command must not
+        # reconnect or resync before it is refused.
+        [[ $# -gt 0 ]] && error "choose-value takes ONE argument and got more — a label containing spaces must be quoted. First extra argument: $1"
+        ensure_connection
         # Numeric labels and primitive prompt values share this verb. The
         # variable NAME is required: num_arg normalizes padded decimal input
         # in place before it reaches the Clojure reader (#256).

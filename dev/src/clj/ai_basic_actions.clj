@@ -1910,7 +1910,24 @@
         ;; display surfaces already use for exactly this reason (ai_display's
         ;; "Use 'prompt' to see choices, then ..." line) — one phrasing, not a
         ;; fourth.
-        (println "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value <text>'")
+                ;; THE VERB LIST IS #350's, AND NO STATIC ORDER FIXES IT. Round 2 seats
+        ;; measured that on a Done-only select prompt the first two verbs are
+        ;; refused, in the order a seat tries them, so this list was reordered to
+        ;; lead with `choose-value "<text>"` on the grounds that it is correct in
+        ;; the most states. An advisor pass then drove the state that disproves
+        ;; that: with one SELECTABLE card and EMPTY :choices, `choose-value`
+        ;; leads and is refused, and `choose-card <N>` — last in the list — is the
+        ;; answer. These surfaces span both shapes, so every fixed order is first-
+        ;; wrong somewhere. The reorder was taken back out; the order here is the
+        ;; one that predates this change.
+        ;;
+        ;; Deleting the list instead — #339's answer for its own surfaces, and what
+        ;; a round-2 seat recommended — was also checked and rejected: `prompt`
+        ;; prints no verb AT ALL for a select prompt with no selectable cards
+        ;; (show-prompt-detailed names one only `when has-selectable`), driven.
+        ;; That renderer gap is what #350 actually needs; this line is downstream
+        ;; of it. The only thing this change does here is quote the placeholder.
+(println "💡 Use 'prompt' to see choices, then 'choose <N>' / 'choose-card <N>' / 'choose-value \"<text>\"'")
         (flush))
 
       ;; End-of-turn obligations (#103 rez window, scorable agendas; merged by

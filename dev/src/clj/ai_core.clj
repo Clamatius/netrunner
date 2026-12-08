@@ -858,6 +858,78 @@
       card-type (str title " [" card-type "]")
       :else title)))
 
+(defn choices-answer-verb
+  "The ONE verb that presses a prompt's :choices block, spelled as a seat types it.
+
+   `choose-option!` refuses a bare index on a SELECT prompt outright — its
+   second cond arm, index irrelevant — because there the :choices are
+   meta-buttons (Done, decline) and an index is ambiguous with the selectable
+   cards. They are pressed by NAME instead. Only a non-select prompt takes
+   `choose <N>`.
+
+   That two-way choice has been made INLINE in ai_display since issue #40 (the
+   codex review of PR #41). It is a function because five recovery arms in
+   ai_prompts did not make it at all: each advised `choose <N>` for a prompt
+   whose type it had never checked, two of them contradicting their own
+   function's docstring, and a recovery line is read only by a seat that has
+   already failed once (#340).
+
+   ONE verb, not a list. Naming several says each of them might fit, and on a
+   select prompt carrying a single UUID-backed Done both `choose 0` and
+   `choose-card 0` are refused — so two thirds of such a list is wrong, and
+   wrong FIRST, in the order a seat tries them. (Stated that way on an
+   advisor's correction: a round-1 draft here said no verb fits in that state,
+   which is false — `choose-value \"Done\"` does.)
+
+   The inner quotes are not decoration: `dev/send_command`'s choose-value arm
+   reads ONE positional argument, so a multi-word label must arrive quoted. It
+   used to truncate at the first space in silence; since #341 that arm refuses
+   extra positionals instead, which makes the failure loud but does not make
+   an unquoted placeholder correct to print (#341).
+
+   THREE SURFACES STILL PRINT A THREE-VERB LIST and are not routed through
+   here — `ai_basic_actions`' auto-end refusal, `ai_display`'s list-playables
+   branch, and `ai_display`'s diagnose-blocker arm; `dev/send_command`'s
+   did-you-mean hint is a fourth variant. Said plainly, because the sentence
+   above condemns them. Round 1 of this change said TWO and was corrected by
+   both round-2 seats, which is the second undercounted site list here after
+   #340's own — so the count is given with where each one lives rather than
+   as a number.
+
+   They are not fixed here because this function cannot serve them: all three
+   are ANY-type arms that never establish the precondition below, and the
+   diagnose-blocker arm is reachable with `:selectable` non-empty and
+   `:choices` EMPTY, where `choose-card <N>` is the only answer of the three.
+   What they got is an ORDER: `choose-value \"<text>\"` first, since it is
+   correct in strictly more states. Filed as #350 with the dispatch facts,
+   both models' arguments, and the driven reason the obvious fix (delete the
+   list, point at `prompt`) does not work yet.
+
+   PRECONDITION on the caller, which this cannot check from a type alone: that
+   :choices is a SEQUENTIAL non-empty list. A value-kind prompt carries
+   :choices in some OTHER shape and is answered with `choose-value <number>`
+   or a card title, so neither verb here applies. \"Some other shape\" rather
+   than a list of them, on an advisor's correction: a draft here said \"a map
+   or a string\", and `value-prompt-kind` also matches a :trace prompt whose
+   :choices is a LONG and a credit prompt whose :choices is the KEYWORD
+   :credit. Read that function, not this sentence, for the set. Neither does either verb on a prompt
+   with NO choices: `choose-option!` answers \"'choose' does not apply here\"
+   for a run window and a waiting prompt alike.
+
+   How each caller establishes it, which is the part a docstring must not take
+   on trust — round 1 of this change claimed every call site had, and two of
+   three had not:
+     • `choose-card!` and `multi-choose!` test `(sequential? (:choices prompt))`
+       and `(seq …)` in the arm itself.
+     • `choose-labelled-value!` tests the same pair in its FIRST cond arm, so
+       the arms below it inherit the shape. Before that arm existed, both r1
+       seats drove a run window, a waiting prompt and an absent prompt into
+       the :else arm and out came `choose <N>`."
+  [prompt-type]
+  (if (state/select-prompt-type? prompt-type)
+    "choose-value \"<label>\""
+    "choose <N>"))
+
 (defn format-choice
   "Format a choice for display, handling different prompt formats
    Used by prompt and display functions to consistently format choices
