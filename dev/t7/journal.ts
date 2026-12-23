@@ -1,0 +1,113 @@
+// game.jsonl: a header, then one line per attempt that failed, per move, and per stop. Append-only.
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, truncateSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Engine } from './engine.ts'
+import { describeOptions, type Option } from './prompt.ts'
+
+export type Side = 'corp' | 'runner'
+export type Header = { t: 'header'; format: 1; engine: string; seed: string; decks: Record<Side, any>; deckNames: Record<Side, string>
+  seats: Record<Side, string>; effort?: string; timing: 'able' | 'smart'; started: string; tools?: Record<string, unknown> }
+export type Move = { t: 'move'; n: number; side: Side; turn: number; phase: string; window?: string; run?: { server: string; position: number }
+  question?: string; access?: { title?: string; id?: string; from: string }; focus?: string; options: Option[]; choice: number; forced: boolean
+  why?: string; notes?: string; notesCut?: boolean; played: unknown; log: string[]; elapsed_s?: number; meta?: unknown; hash: string }
+export type Attempt = { t: 'attempt'; n: number; side: Side; reason: 'reply' | 'rejected' | 'failed'; detail: string; meta?: unknown }
+export type End = { t: 'end'; status: 'finished' | 'incomplete'; winner?: string; condition?: string; reason?: string; moves: number; decisions: Record<Side, number>
+  attempts: Record<Side, number>; rejected: Record<Side, number>; turn: number; points: Record<Side, number>; hash: string }
+export type Line = Header | Move | Attempt | End
+
+export const journalPath = (dir: string) => join(dir, 'game.jsonl')
+
+export function append(dir: string, line: Line) {
+  const fd = openSync(journalPath(dir), 'a')
+  // A power cut may cost cheap lines, but not a model's answer. A sync also covers every line before it.
+  try { writeSync(fd, JSON.stringify(line) + '\n'); if ('meta' in line && line.meta || line.t === 'end') fsyncSync(fd) } finally { closeSync(fd) }
+}
+
+// A kill can leave half a line. Cut it off before anything is appended after it.
+export function dropTornLine(dir: string) {
+  const data = readFileSync(journalPath(dir)), end = data.lastIndexOf(10) + 1
+  if (end < data.length) truncateSync(journalPath(dir), end)
+}
+
+export function readJournal(dir: string) {
+  const text = readFileSync(journalPath(dir), 'utf8')
+  const lines: Line[] = text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map(l => JSON.parse(l))
+  const header = lines[0] as Header
+  if (header?.t !== 'header' || header.format !== 1) throw Error(`${journalPath(dir)} has no header this version can read`)
+  const last = lines.at(-1)!
+  return { header, moves: lines.filter(l => l.t === 'move') as Move[], attempts: lines.filter(l => l.t === 'attempt') as Attempt[], end: (last.t === 'end' ? last : undefined) as End | undefined }
+}
+
+// Secret bids do not show in any view, so the choice itself is part of the chain.
+export const chain = (previous: string, side: Side, choice: number, omni: string) =>
+  createHash('sha256').update(JSON.stringify([previous, side, choice])).update(omni).digest('hex').slice(0, 24)
+
+export type Seen = Record<Side, { log: string[]; unread: number }>
+const sides: Side[] = ['corp', 'runner']
+
+// The one place a move is applied, so play, resume and replay cannot drift apart.
+export class Table {
+  eng: Engine; m: any; hash = 'start'; n = 0; seen: Seen
+  constructor(eng: Engine, header: Header) {
+    this.eng = eng; this.m = eng.newMatch(header)
+    this.seen = { corp: this.first('corp'), runner: this.first('runner') }
+  }
+  private first(side: Side) { const log = [...this.m.project(side).log]; return { log, unread: log.length } }
+  view() { return this.m.project(this.m.actingSeat) }
+  apply(view: any, choice: number) {
+    const side: Side = view.side, key = view.actions[choice].key
+    const before = Object.fromEntries([...sides, 'omni'].map(s => [s, this.m.project(s).logCount]))
+    const move = this.eng.playedMove(this.m, view, key)
+    const played = this.eng.resolvedMove(move, this.m.apply(side, key))
+    const news = (s: string) => { const v = this.m.project(s), n = v.logCount - before[s]; return n > 0 ? v.log.slice(-n) : [] }
+    for (const s of sides) { const lines = news(s); this.seen[s].log.push(...lines); this.seen[s].unread += lines.length }
+    this.hash = chain(this.hash, side, choice, JSON.stringify(this.m.project('omni'))); this.n++
+    return { played, log: news('omni') as string[] }
+  }
+  // Everything about the decision that a reader needs without the engine.
+  facts(view: any) {
+    const title = (id?: string) => id && this.eng.cards[id]?.title, r = view.run
+    return { n: this.n + 1, side: view.side as Side, turn: view.turn, phase: view.phase, ...(view.window && { window: view.window }),
+      ...(r && { run: { server: view.servers.find((s: any) => s.id === r.server)?.label ?? r.server, position: r.position } }),
+      ...(view.prompt && { question: view.prompt }), ...(view.focus?.id && { focus: title(view.focus.id) }),
+      ...(view.accessing && { access: { id: view.focus?.id, title: title(view.focus?.id), from: view.servers.find((s: any) => s.id === view.accessing.from)?.label ?? view.accessing.from } }),
+      options: describeOptions(this.eng, view).map(o => o.option) }
+  }
+  // Applies a recorded move after checking that the engine offers the same decision. Returns the first problem.
+  redo(move: Move): string | undefined {
+    if (this.m.winner) return `move ${move.n}: the game was already over`
+    const view = this.view(), facts = this.facts(view)
+    for (const k of ['n', 'side', 'turn', 'phase', 'options'] as const)
+      if (JSON.stringify(facts[k]) !== JSON.stringify(move[k])) return `move ${move.n}: recorded ${k} does not match the engine's move ${facts.n}`
+    if (!view.actions[move.choice]) return `move ${move.n}: no such option`
+    const { log, played } = this.apply(view, move.choice)
+    if (this.hash !== move.hash) return `move ${move.n}: the position after it differs`
+    if (JSON.stringify([log, played]) !== JSON.stringify([move.log, move.played])) return `move ${move.n}: the recorded result differs`
+  }
+}
+
+export function replay(eng: Engine, dir: string): { problem?: string; moves: number } {
+  const { header, moves, end } = readJournal(dir), table = new Table(eng, header)
+  if (header.engine !== eng.sha) return { problem: `this game needs engine ${header.engine}, not ${eng.sha}`, moves: 0 }
+  for (const move of moves) { const problem = table.redo(move); if (problem) return { problem, moves: table.n } }
+  if (!end) return { problem: 'the record has no result yet', moves: table.n }
+  const m = table.m
+  if (end.moves !== table.n || end.hash !== table.hash || end.winner !== m.winner || end.condition !== m.winCondition)
+    return { problem: 'the recorded result does not match the moves', moves: table.n }
+  return { moves: table.n }
+}
+
+// Exclusive for the life of the process. A lock left by a dead process is taken over.
+export function lock(dir: string) {
+  const path = join(dir, 'lock')
+  if (existsSync(path)) {
+    const pid = Number(readFileSync(path, 'utf8'))
+    let alive = pid === process.pid
+    if (!alive && pid) try { process.kill(pid, 0); alive = true } catch (e: any) { alive = e.code === 'EPERM' }
+    if (alive) throw Error(`${dir} is already being played by process ${pid}`)
+    unlinkSync(path)
+  }
+  writeFileSync(path, String(process.pid), { flag: 'wx' })
+  return () => unlinkSync(path)
+}
