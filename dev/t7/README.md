@@ -43,8 +43,10 @@ times in all, and then the game stops.
 
 An option has `kind`, `label`, `credits`, `server`, and `card` and `target` with title, zone, server and `ice`. **`ice` counts outward from
 the server, starting at 0.** `run.ice`
-uses the same count for the ice last approached or encountered, `run.ahead` is how many pieces are still to pass, and `run.met` names ice met
-during an access. `sub` counts subroutines from 0. `position` counts deck cards from 1, the top. These are the facts a NAN writer needs. There is no NAN writer yet.
+uses the same count for the ice last approached or encountered, on `run.iceServer` if that is not the server being run. `run.step` is the engine's
+name for the point in the run, `run.offRun` marks a breach or encounter that is not part of a run, `run.ahead` is how many pieces are still to pass, and `run.met` names ice met
+during an access. `sub` counts subroutines from 0. `position` is the place in the order
+shown by that menu, from 1 for the top; the deck itself may not be in that order yet. These are the facts a NAN writer needs. There is no NAN writer yet.
 
 The hash covers the choice, the full position and the previous hash, and `replay.ts` compares every other engine fact on the line, so it names the first move that
 differs. A seat's `why` and `notes` cannot be checked that way. `calls/` keeps each prompt,

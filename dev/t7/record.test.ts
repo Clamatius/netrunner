@@ -66,6 +66,8 @@ test('an old stop line is not the result of a game that went on', async () => {
   const file = join(d, 'game.jsonl'), stopped = readFileSync(file, 'utf8')
   writeFileSync(file, stopped.replace(/"status":"incomplete"/, '$&,"winner":"corp","condition":"agendas"'))
   assert.match(replay(eng, d).problem!, /result/)
+  writeFileSync(file, stopped.replace(/"status":"incomplete"/, '$&,"toString":1'))
+  assert.match(replay(eng, d).problem!, /result/)
   writeFileSync(file, stopped)
   await play(eng, d, { seats, maxDecisions: 9 })
   const lines = readFileSync(file, 'utf8').trimEnd().split('\n')

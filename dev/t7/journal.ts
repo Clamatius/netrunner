@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import type { Engine } from './engine.ts'
-import { accessFacts, describeOptions, runFacts, type Option } from './prompt.ts'
+import { accessFacts, describeOptions, focusName, runFacts, type Option } from './prompt.ts'
 
 export type Side = 'corp' | 'runner'
 export type Header = { t: 'header'; format: 2; engine: string; seed: string; decks: Record<Side, any>; deckNames: Record<Side, string>
   seats: Record<Side, string>; effort?: string; timing: 'able' | 'smart'; started: string; tools?: Record<string, unknown> }
-export type Move = { t: 'move'; n: number; side: Side; turn: number; phase: string; window?: string; run?: { server: string; step: string; ice?: number; ahead?: number; met?: string }
+export type Move = { t: 'move'; n: number; side: Side; turn: number; phase: string; window?: string; run?: { server: string; step: string; ice?: number; iceServer?: string; ahead?: number; offRun?: boolean; met?: string }
   question?: string; access?: { id: string; title: string; from?: string }; focus?: string; options: Option[]; choice: number; forced: boolean
   why?: string; notes?: string; notesCut?: boolean; played: unknown; log: string[]; elapsed_s?: number; meta?: unknown; hash: string }
 export type Attempt = { t: 'attempt'; n: number; side: Side; reason: 'reply' | 'rejected' | 'failed'; detail: string; meta?: unknown }
@@ -71,9 +71,9 @@ export class Table {
   }
   // Everything about the decision that a reader needs without the engine.
   facts(view: any): Pick<Move, 'n' | 'side' | 'turn' | 'phase' | 'window' | 'run' | 'question' | 'focus' | 'access' | 'options' | 'forced'> {
-    const run = runFacts(this.eng, view), access = accessFacts(this.eng, view)
+    const run = runFacts(this.eng, view), access = accessFacts(this.eng, view), focus = focusName(this.eng, view)
     return { n: this.n + 1, side: view.side, turn: view.turn, phase: view.phase, ...(view.window && { window: view.window }), ...(run && { run }),
-      ...(view.prompt && { question: view.prompt }), ...(view.focus?.id && { focus: this.eng.cards[view.focus.id].title }), ...(access && { access }),
+      ...(view.prompt && { question: view.prompt }), ...(focus && { focus }), ...(access && { access }),
       options: describeOptions(this.eng, view).map(o => o.option), forced: view.actions.length === 1 }
   }
   // Applies a recorded move after checking that the engine offers the same decision. Returns the first problem.
@@ -104,7 +104,9 @@ export function replay(eng: Engine, dir: string): { problem?: string; moves: num
   const table = new Table(eng, header)
   for (const move of moves) { const problem = table.redo(move); if (problem) return { problem, moves: table.n } }
   if (!end) return { problem: 'the record has no result yet', moves: table.n }
-  const want: Record<string, unknown> = outcome(table, moves, attempts), got: Record<string, unknown> = { ...end }
+  // No prototype, so an odd key in the file is just a missing one.
+  const bare = (o: object): Record<string, unknown> => Object.assign(Object.create(null), o)
+  const want = bare(outcome(table, moves, attempts)), got = bare(end)
   delete got.t
   if (want.status === 'incomplete') delete got.reason // why the driver stopped is not an engine fact
   for (const k of new Set([...Object.keys(want), ...Object.keys(got)]))

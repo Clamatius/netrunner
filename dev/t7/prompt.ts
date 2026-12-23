@@ -85,10 +85,13 @@ function face(eng: Engine, f: any): string {
 export function runFacts(eng: Engine, view: any) {
   const r = view.run
   if (!r) return
-  const ice = view.servers.find((s: any) => s.id === r.server)?.ice.findIndex((f: any) => f.uid === r.ice) ?? -1
-  return { server: serverName(view, r.server), step: r.phase as string, ...(ice >= 0 && { ice: ice as number }), ...(r.traversal && { ahead: r.traversal.iceAhead as number }),
-    ...(r.temporaryIce && { met: eng.cards[r.temporaryIce.id].title as string }) }
+  // A card can force an encounter with ice that protects another server.
+  const home = view.servers.find((s: any) => s.ice.some((f: any) => f.uid === r.ice))
+  return { server: serverName(view, r.server), step: r.phase as string, ...(home && { ice: home.ice.findIndex((f: any) => f.uid === r.ice) as number }), ...(home && home.id !== r.server && { iceServer: home.label as string }),
+    ...(r.traversal ? { ahead: r.traversal.iceAhead as number } : { offRun: true }), ...(r.temporaryIce && { met: eng.cards[r.temporaryIce.id].title as string }) }
 }
+export const focusName = (eng: Engine, view: any): string | undefined => !view.focus ? undefined
+  : view.focus.id ? eng.cards[view.focus.id].title : view.focus.uid ? `facedown card #${eng.handle(view.focus.uid)}` : undefined
 export function accessFacts(eng: Engine, view: any) {
   const a = view.accessing
   return a && { id: a.id as string, title: eng.cards[a.id].title as string, ...(a.from && { from: serverName(view, a.from) }) }
@@ -100,13 +103,19 @@ function situation(eng: Engine, view: any) {
   if (view.window) out.push(`Window: ${eng.stops[view.window]}.`)
   const run = runFacts(eng, view), access = accessFacts(eng, view)
   if (run) {
-    const at = run.met ? face(eng, view.run.temporaryIce) : run.ice !== undefined ? `ice ${run.ice}: ${face(eng, view.servers.find((s: any) => s.id === view.run.server).ice[run.ice])}` : undefined
+    const at = run.met ? face(eng, view.run.temporaryIce) : run.ice === undefined ? undefined
+      : `ice ${run.ice}${run.iceServer ? ` on ${run.iceServer}` : ''}: ${face(eng, view.servers.find((s: any) => s.ice.some((f: any) => f.uid === view.run.ice)).ice[run.ice])}`
     const verb = run.met || run.step === 'encounter-ice' ? 'encountering' : run.step === 'approach-ice' ? 'approaching' : 'last met'
-    const left = Array.from({ length: run.ahead ?? 0 }, (_, i) => run.ahead! - 1 - i)
-    out.push(`Run in progress on ${run.server}${at ? `, ${verb} ${at}` : ''}. ${run.ahead === undefined ? '' : left.length ? `Ice still to pass, in order: ${left.join(', ')} (0 is closest to the server).` : 'No ice left to pass.'}${view.run.credits ? ` Run credits: ${view.run.credits}.` : ''}`)
+    if (run.offRun) out.push(at ? `Encounter with ${at}, outside a run.` : `Breach of ${run.server}, outside a run.`)
+    else if (run.step === 'run-end') out.push(`The run on ${run.server} is ending.`)
+    else {
+      const left = Array.from({ length: run.ahead! }, (_, i) => run.ahead! - 1 - i)
+      out.push(`Run in progress on ${run.server}${at ? `, ${verb} ${at}` : ''}. ${left.length ? `Ice still to pass, in order: ${left.join(', ')} (0 is closest to the server).` : 'No ice left to pass.'}${view.run.credits ? ` Run credits: ${view.run.credits}.` : ''}`)
+    }
   }
-  if (access) out.push(`You are accessing ${access.title} (${view.accessing.index}${view.accessing.total ? ` of ${view.accessing.total}` : ''})${access.from ? ` from ${access.from}` : ''}.`)
-  if (view.focus?.id && view.focus.id !== access?.id) out.push(`This decision is about ${eng.cards[view.focus.id].title}.`)
+  if (access) out.push(`${view.side === 'runner' ? 'You are' : 'The Runner is'} accessing ${access.title} (${view.accessing.index}${view.accessing.total ? ` of ${view.accessing.total}` : ''})${access.from ? ` from ${access.from}` : ''}.`)
+  const focus = focusName(eng, view)
+  if (focus && !(access && view.focus.id === access.id)) out.push(`This decision is about ${view.focus.id ? '' : 'a '}${focus}.`)
   if (view.prompt) out.push(`Question: ${view.prompt}`)
   for (const k of ['traceBid', 'psiBid', 'incomingDamage']) if (view[k]) out.push(`${k}: ${JSON.stringify(view[k])}`)
   return out.join('\n')

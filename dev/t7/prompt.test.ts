@@ -55,7 +55,7 @@ test('no two options read the same unless they are copies in one hidden or hand 
 test('ice met during an access is named, with its text', () => {
   const m = eng.newMatch(header('arch')), v = structuredClone(m.project('runner'))
   v.phase = 'encounter'; v.window = 'encounter-ice'
-  v.run = { server: 'rd', phase: 'encounter', position: 0, ice: 'e1', temporaryIce: { uid: 'e1', id: 'archangel', strength: 6, rezzed: true } }
+  v.run = { server: 'rd', phase: 'encounter', position: 0, ice: 'e1', traversal: { iceAhead: 0, reached: true }, temporaryIce: { uid: 'e1', id: 'archangel', strength: 6, rezzed: true } }
   const text = buildPrompt(eng, { view: v, log: [], unread: 0, notes: '' })
   const facts = new Table(eng, header('arch')).facts(v)
   assert.equal(facts.run!.met, 'Archangel'); assert.equal(facts.run!.ice, undefined)
@@ -84,19 +84,47 @@ test('the accessed card is named even while another card asks the question', () 
   assert.ok(apart > 0)
 })
 
+const line = (text: string, start: RegExp) => text.slice(text.indexOf('\nSituation: ') + 1).split('\n').find(l => start.test(l))
+
 test('the run line and record follow the engine when ice is trashed or moved mid-run', () => {
-  let shifted = 0, at = 0
+  let shifted = 0; const verbs = new Set<string>()
   for (const [c, r, seed, g] of [['starter-corp', 'starter-runner', 'dup1', 1], ['mirror', 'conduit', 'run1', 2], ['adv-hb', 'adv-shaper', 'run2', 3]] as const)
     walk(c, r, seed, rng(g), (v, text, facts) => {
       if (!v.run) return
       assert.match(facts.run.server, /^(HQ|R&D|Archives|Server \d+)$/)
-      const ice = v.servers.find((s: any) => s.id === v.run.server)?.ice ?? [], i = ice.findIndex((f: any) => f.uid === v.run.ice)
-      assert.equal(facts.run.ice, i < 0 ? undefined : i); assert.equal(facts.run.ahead, v.run.traversal?.iceAhead)
-      if (i >= 0) { at++; assert.match(text, new RegExp(`ice ${i}: `)) }
-      if (v.actions.some((a: any) => a.label === 'Approach next ice')) assert.ok(!text.includes('No ice left'), text.slice(text.indexOf('Situation')))
+      const ice = v.servers.find((s: any) => s.id === v.run.server)?.ice ?? [], i = ice.findIndex((f: any) => f.uid === v.run.ice), ahead = v.run.traversal.iceAhead
+      assert.deepEqual([facts.run.ice, facts.run.ahead, facts.run.step], [i < 0 ? undefined : i, ahead, v.run.phase])
+      const l = line(text, /^(Run in progress on|The run on)/)!
+      const verb = v.run.phase === 'approach-ice' ? 'approaching' : v.run.phase === 'encounter-ice' ? 'encountering' : 'last met'
+      if (v.run.phase === 'run-end') return assert.equal(l, `The run on ${facts.run.server} is ending.`)
+      if (i >= 0) { verbs.add(verb); assert.ok(l.includes(`, ${verb} ice ${i}: `), l) } else assert.ok(!/approaching|encountering|last met/.test(l), l)
+      assert.ok(l.includes(ahead ? `in order: ${[2, 1, 0].filter(k => k < ahead).join(', ')} (` : 'No ice left to pass.') || ahead > 3, l)
       if (v.run.position > ice.length) shifted++
     })
-  assert.ok(shifted > 0 && at > 0, JSON.stringify({ shifted, at }))
+  assert.ok(shifted > 0 && verbs.size === 3, JSON.stringify({ shifted, verbs: [...verbs] }))
+})
+
+test('a breach or encounter outside a run is not called a run, and ice elsewhere is placed', () => {
+  const m = eng.newMatch(header('off')), v = structuredClone(m.project('runner')), read = () => buildPrompt(eng, { view: v, log: [], unread: 0, notes: '' })
+  const facts = () => new Table(eng, header('off')).facts(v).run!
+  v.run = { server: 'archives', phase: 'breach', position: 0, traversal: null }
+  assert.equal(line(read(), /Archives/), 'Breach of Archives, outside a run.'); assert.equal(facts().offRun, true)
+  v.servers[1].ice = [{ uid: 'dr1', id: 'data_raven', rezzed: true }]
+  v.run = { server: 'hq', phase: 'encounter-ice', position: 1, ice: 'dr1', traversal: { iceAhead: 1, reached: false } }
+  const other = v.servers[1].label
+  assert.ok(line(read(), /^Run in progress on HQ/)!.includes(`encountering ice 0 on ${other}: Data Raven`)); assert.equal(facts().iceServer, other); assert.equal(facts().ice, 0)
+  v.run.traversal = null
+  assert.match(line(read(), /outside a run/)!, new RegExp(`^Encounter with ice 0 on ${other}: Data Raven .*, outside a run\\.$`))
+})
+
+test('the Corp is told that the Runner is accessing, and a facedown card in question is pointed to', () => {
+  let corp = 0, hidden = 0
+  walk('starter-corp', 'starter-runner', 'x0', rng(100), (v, text) => { if (v.accessing) { if (v.side === 'corp') corp++; assert.match(text, v.side === 'corp' ? /^The Runner is accessing /m : /^You are accessing /m) } })
+  assert.ok(corp > 0)
+  walk('nrdb84103d58-eb11-4302-80dd-9a9b256241d0', 'nrdb0d0a9427-da76-4755-81d1-9f687ad938d1', 'x44', rng(144), (v, text, facts) => {
+    if (v.focus && !v.focus.id) { hidden++; const at = `facedown card #${eng.handle(v.focus.uid)}`; assert.ok(text.includes(`This decision is about a ${at}`)); assert.equal(facts.focus, at) }
+  })
+  assert.ok(hidden > 0)
 })
 
 test('a choice between two copies of a subroutine says which', () => {

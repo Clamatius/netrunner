@@ -59,6 +59,12 @@ test('trace readers: real traces, with and without tools, and anything unknown',
   }
 })
 
+test('only a completed answer from the model counts as an answer', () => {
+  const j = (...l: object[]) => l.map(x => JSON.stringify(x)).join('\n')
+  assert.match(readTrace('claude', j({ type: 'user', message: { content: [{ type: 'text', text: 'x' }] } }, { type: 'result' })).reason!, /incomplete/)
+  assert.match(readTrace('codex', j({ type: 'item.started', item: { type: 'agent_message' } }, { type: 'turn.completed' })).reason!, /incomplete/)
+})
+
 test('a model game may not live where a seat can write', () => {
   assert.throws(() => checkOutDir(join(tmpdir(), 'x')), /temp/)
   assert.throws(() => checkOutDir('/tmp/x'), /temp/)

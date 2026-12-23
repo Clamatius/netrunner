@@ -21,13 +21,13 @@ export function readTrace(backend: Backend, text: string): { ok: boolean; reason
       if (e.type === 'result') done = true
       else if (e.type === 'assistant' || e.type === 'user') {
         for (const c of Array.isArray(e.message?.content) ? e.message.content : [{ type: 'missing content' }])
-          if (c?.type === 'text') answered = true
+          if (c?.type === 'text') answered ||= e.type === 'assistant'
           else if (!['thinking', 'redacted_thinking'].includes(c?.type)) return no(`used a tool: ${JSON.stringify(c?.name ?? c?.type)}`)
       } else if (!['system', 'rate_limit_event'].includes(e.type)) return no(`trace has an unknown event: ${e.type}`)
     } else {
       if (e.type === 'turn.completed') done = true
       else if (['item.started', 'item.updated', 'item.completed'].includes(e.type)) {
-        if (e.item?.type === 'agent_message') answered = true
+        if (e.item?.type === 'agent_message') answered ||= e.type === 'item.completed'
         else if (e.item?.type !== 'reasoning') return no(`used a tool: ${JSON.stringify(e.item?.type)}`)
       }
       else if (!['thread.started', 'turn.started'].includes(e.type)) return no(`trace has an unknown event: ${e.type}`)
