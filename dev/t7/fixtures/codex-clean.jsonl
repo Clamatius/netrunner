@@ -1,0 +1,4 @@
+{"type": "thread.started"}
+{"type": "turn.started"}
+{"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "{\"choice\":3,\"why\":\"Overclock funds Unity through Whitespace on HQ, where Docklands Pass gives me two accesses and Zahya can turn them into two credits.\"}", "phase": "final_answer"}}
+{"type": "turn.completed", "usage": {"input_tokens": 16485, "cached_input_tokens": 11264, "cache_write_input_tokens": 0, "output_tokens": 40, "reasoning_output_tokens": 0}}
