@@ -60,7 +60,7 @@ export function describeOptions(eng: Engine, view: any): { text: string; option:
       ...(a.subIndex !== undefined && { sub: a.subIndex }), ...(a.deckPosition !== undefined && { position: a.deckPosition }) }
     const extra = [card && where(card), target && 'target: ' + where(target), option.server && !a.label.includes(option.server) && 'server: ' + option.server,
       credits !== undefined && !a.label.includes('₡') && `costs ${credits}₡`,
-      a.terms && [a.terms.cost, a.terms.effect, a.terms.detail].filter(Boolean).map(eng.english).filter((t: string) => !a.label.includes(t)).join(' → '),
+      a.terms && [a.terms.cost, a.terms.effect, a.terms.detail].filter(Boolean).map((m): string => eng.english(m)).filter((t: string) => !a.label.includes(t)).join(' → '),
       a.subIndex !== undefined && `subroutine ${a.subIndex + 1}`, a.deckPosition !== undefined && `position ${a.deckPosition} from the top`, a.playWarning].filter(Boolean)
     return { option, text: a.label + (extra.length ? ` [${extra.join('; ')}]` : '') }
   })
