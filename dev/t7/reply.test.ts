@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { eng, dir, fixture, ok, hashSeat, header, fast } from './testkit.ts'
 import { play, type Seat, type Reply } from './game.ts'
 import { readJournal } from './journal.ts'
@@ -59,7 +59,7 @@ test('trace readers: real traces, with and without tools, and anything unknown',
 test('a model game may not live where a seat can write', () => {
   assert.throws(() => checkOutDir(join(tmpdir(), 'x')), /temp/)
   assert.throws(() => checkOutDir('/tmp/x'), /temp/)
-  assert.doesNotThrow(() => checkOutDir(new URL('./games/x', import.meta.url).pathname))
+  assert.doesNotThrow(() => checkOutDir(join(homedir(), 'games', 'x')))
 })
 
 test('replies parse with or without a fence', () => {

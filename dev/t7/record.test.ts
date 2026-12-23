@@ -32,6 +32,7 @@ test('replay names the first difference', async () => {
   check(l => { l[i].choice = (l[i].choice + 1) % l[i].options.length; return l }, new RegExp('move ' + lines[i].n + '\\b'))
   check(l => { l[i].options[0].label = 'Gain 99'; return l }, new RegExp('move ' + lines[i].n + '\\b'))
   check(l => { l.at(-1).winner = l.at(-1).winner === 'corp' ? 'runner' : 'corp'; return l }, /result/)
+  check(l => { l[i].hash = 'x' + l[i].hash.slice(1); return l }, new RegExp('move ' + lines[i].n + '\\b'))
   check(l => { l.splice(i, 1); return l }, new RegExp('move ' + lines[i].n + '\\b'))
 })
 
