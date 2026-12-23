@@ -97,7 +97,7 @@ test('the run line and record follow the engine when ice is trashed or moved mid
       const l = line(text, /^(Run in progress on|The run on)/)!
       const verb = v.run.phase === 'approach-ice' ? 'approaching' : v.run.phase === 'encounter-ice' ? 'encountering' : 'last met'
       if (v.run.phase === 'run-end') return assert.equal(l, `The run on ${facts.run.server} is ending.`)
-      if (i >= 0) { verbs.add(verb); assert.ok(l.includes(`, ${verb} ice ${i}: `), l) } else assert.ok(!/approaching|encountering|last met/.test(l), l)
+      if (i >= 0) { verbs.add(verb); assert.ok(l.includes(`, ${verb} ice ${i}: `) && l.includes('#' + eng.handle(v.run.ice)), l) } else assert.ok(!/approaching|encountering|last met/.test(l), l)
       assert.ok(l.includes(ahead ? `in order: ${[2, 1, 0].filter(k => k < ahead).join(', ')} (` : 'No ice left to pass.') || ahead > 3, l)
       if (v.run.position > ice.length) shifted++
     })
@@ -113,8 +113,9 @@ test('a breach or encounter outside a run is not called a run, and ice elsewhere
   v.run = { server: 'hq', phase: 'encounter-ice', position: 1, ice: 'dr1', traversal: { iceAhead: 1, reached: false } }
   const other = v.servers[1].label
   assert.ok(line(read(), /^Run in progress on HQ/)!.includes(`encountering ice 0 on ${other}: Data Raven`)); assert.equal(facts().iceServer, other); assert.equal(facts().ice, 0)
-  v.run.traversal = null
-  assert.match(line(read(), /outside a run/)!, new RegExp(`^Encounter with ice 0 on ${other}: Data Raven .*, outside a run\\.$`))
+  v.run = { ...v.run, server: 'rd', position: 0, traversal: null } // as the engine builds it: the ice's own server
+  v.servers.find((s: any) => s.id === 'rd').ice = [{ uid: 'dr1', id: 'data_raven', rezzed: true }]; if (v.servers[1].id !== 'rd') v.servers[1].ice = []
+  assert.match(line(read(), /outside a run/)!, new RegExp(`^Encounter with ice 0 on R&D: Data Raven .*, outside a run\\.$`))
 })
 
 test('the Corp is told that the Runner is accessing, and a facedown card in question is pointed to', () => {

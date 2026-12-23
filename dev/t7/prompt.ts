@@ -104,7 +104,7 @@ function situation(eng: Engine, view: any) {
   const run = runFacts(eng, view), access = accessFacts(eng, view)
   if (run) {
     const at = run.met ? face(eng, view.run.temporaryIce) : run.ice === undefined ? undefined
-      : `ice ${run.ice}${run.iceServer ? ` on ${run.iceServer}` : ''}: ${face(eng, view.servers.find((s: any) => s.ice.some((f: any) => f.uid === view.run.ice)).ice[run.ice])}`
+      : `ice ${run.ice}${run.iceServer || run.offRun ? ` on ${run.iceServer ?? run.server}` : ''}: ${face(eng, view.servers.find((s: any) => s.ice.some((f: any) => f.uid === view.run.ice)).ice[run.ice])}`
     const verb = run.met || run.step === 'encounter-ice' ? 'encountering' : run.step === 'approach-ice' ? 'approaching' : 'last met'
     if (run.offRun) out.push(at ? `Encounter with ${at}, outside a run.` : `Breach of ${run.server}, outside a run.`)
     else if (run.step === 'run-end') out.push(`The run on ${run.server} is ending.`)
