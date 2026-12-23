@@ -11,7 +11,7 @@ const LOG_TAIL = 40
 export type Place = { uid: string; id?: string; title?: string; zone: string; server?: string; ice?: number; host?: string }
 export type Option = { kind: string; label: string; server?: string; card?: Place; target?: Place; credits?: number; mode?: unknown; sub?: number; position?: number }
 
-const serverName = (view: any, id: string) => id === 'new' ? 'a new remote' : view.servers.find((s: any) => s.id === id)?.label ?? id
+const serverName = (view: any, id: string) => id === 'new' ? 'a new remote' : view.servers.find((s: any) => s.id === id)?.label ?? id.replace(/^remote/, 'Server ') // a remote can vanish mid-run
 
 function places(eng: Engine, view: any) {
   const found = new Map<string, Place>()
@@ -54,14 +54,15 @@ export function describeOptions(eng: Engine, view: any): { text: string; option:
     const card = place(a.card ?? a.accessUid, a.id)
     const target = place(a.target)
     const server = a.server ?? a.fixedServer
+    const sub: number | undefined = a.subIndex ?? (a.pickPurpose === 'fireSub' && typeof a.mode === 'number' ? a.mode : undefined)
     const credits = a.creditCost ?? a.installCost ?? undefined
     const option: Option = { kind: a.kind, label: a.label, ...(server && { server: serverName(view, server) }), ...(card && { card }), ...(target && { target }),
       ...(credits !== undefined && { credits }), ...(a.mode !== undefined && { mode: a.mode }),
-      ...(a.subIndex !== undefined && { sub: a.subIndex }), ...(a.deckPosition !== undefined && { position: a.deckPosition }) }
+      ...(sub !== undefined && { sub }), ...(a.deckPosition !== undefined && { position: a.deckPosition }) }
     const extra = [card && where(card), target && 'target: ' + where(target), option.server && !a.label.includes(option.server) && 'server: ' + option.server,
       credits !== undefined && !a.label.includes('₡') && `costs ${credits}₡`,
       a.terms && [a.terms.cost, a.terms.effect, a.terms.detail].filter(Boolean).map((m): string => eng.english(m)).filter((t: string) => !a.label.includes(t)).join(' → '),
-      a.subIndex !== undefined && `subroutine ${a.subIndex + 1}`, a.deckPosition !== undefined && `position ${a.deckPosition} from the top`, a.playWarning].filter(Boolean)
+      sub !== undefined && `subroutine ${sub + 1}`, a.deckPosition !== undefined && `position ${a.deckPosition} from the top`, a.playWarning].filter(Boolean)
     return { option, text: a.label + (extra.length ? ` [${extra.join('; ')}]` : '') }
   })
 }
@@ -79,17 +80,33 @@ function face(eng: Engine, f: any): string {
     + (f.hosted?.length ? ` hosting [${f.hosted.map((h: any) => face(eng, h)).join('; ')}]` : '')
 }
 
+// The engine's own answers. `position` and `focus` look like them, but a card trashed mid-run or an ability that
+// interrupts an access makes them name something else.
+export function runFacts(eng: Engine, view: any) {
+  const r = view.run
+  if (!r) return
+  const ice = view.servers.find((s: any) => s.id === r.server)?.ice.findIndex((f: any) => f.uid === r.ice) ?? -1
+  return { server: serverName(view, r.server), step: r.phase as string, ...(ice >= 0 && { ice: ice as number }), ...(r.traversal && { ahead: r.traversal.iceAhead as number }),
+    ...(r.temporaryIce && { met: eng.cards[r.temporaryIce.id].title as string }) }
+}
+export function accessFacts(eng: Engine, view: any) {
+  const a = view.accessing
+  return a && { id: a.id as string, title: eng.cards[a.id].title as string, ...(a.from && { from: serverName(view, a.from) }) }
+}
+
 function situation(eng: Engine, view: any) {
   const mine = view.active === view.side
   const out = [`Situation: turn ${view.turn}, ${mine ? 'your' : "your opponent's"} turn. Phase: ${view.phase}.`]
   if (view.window) out.push(`Window: ${eng.stops[view.window]}.`)
-  const r = view.run
-  if (r) {
-    const s = view.servers.find((x: any) => x.id === r.server), at = r.position ? s?.ice[r.position - 1] : undefined
-    out.push(`Run in progress on ${s?.label ?? r.server}, ${r.temporaryIce ? `encountering ${face(eng, r.temporaryIce)}` : at ? `at ice ${r.position - 1} of ${s.ice.length} (0 is closest to the server): ${face(eng, at)}` : 'no ice left to pass'}.${r.credits ? ` Run credits: ${r.credits}.` : ''}`)
+  const run = runFacts(eng, view), access = accessFacts(eng, view)
+  if (run) {
+    const at = run.met ? face(eng, view.run.temporaryIce) : run.ice !== undefined ? `ice ${run.ice}: ${face(eng, view.servers.find((s: any) => s.id === view.run.server).ice[run.ice])}` : undefined
+    const verb = run.met || run.step === 'encounter-ice' ? 'encountering' : run.step === 'approach-ice' ? 'approaching' : 'last met'
+    const left = Array.from({ length: run.ahead ?? 0 }, (_, i) => run.ahead! - 1 - i)
+    out.push(`Run in progress on ${run.server}${at ? `, ${verb} ${at}` : ''}. ${run.ahead === undefined ? '' : left.length ? `Ice still to pass, in order: ${left.join(', ')} (0 is closest to the server).` : 'No ice left to pass.'}${view.run.credits ? ` Run credits: ${view.run.credits}.` : ''}`)
   }
-  if (view.accessing) out.push(`You are accessing ${view.focus?.id ? eng.cards[view.focus.id].title : 'a card'} (${view.accessing.index}${view.accessing.total ? ` of ${view.accessing.total}` : ''}) from ${serverName(view, view.accessing.from)}.`)
-  else if (view.focus?.id) out.push(`This decision is about ${eng.cards[view.focus.id].title}.`)
+  if (access) out.push(`You are accessing ${access.title} (${view.accessing.index}${view.accessing.total ? ` of ${view.accessing.total}` : ''})${access.from ? ` from ${access.from}` : ''}.`)
+  if (view.focus?.id && view.focus.id !== access?.id) out.push(`This decision is about ${eng.cards[view.focus.id].title}.`)
   if (view.prompt) out.push(`Question: ${view.prompt}`)
   for (const k of ['traceBid', 'psiBid', 'incomingDamage']) if (view[k]) out.push(`${k}: ${JSON.stringify(view[k])}`)
   return out.join('\n')
@@ -110,7 +127,7 @@ export function buildPrompt(eng: Engine, { view, log, unread, notes, notesCut, e
   const known = view[them].hand.filter((f: any) => f.id)
   const ids = new Set<string>()
   const collect = (x: any) => { if (x && typeof x === 'object') { for (const id of [x.id, x.seenId]) if (typeof id === 'string' && eng.cards[id]) ids.add(id); Object.values(x).forEach(collect) } }
-  collect([view.corp, view.runner, view.rig, view.servers, view.run?.temporaryIce, view.focus, view.actions])
+  collect([view.corp, view.runner, view.rig, view.servers, view.run?.temporaryIce, view.accessing, view.focus, view.actions])
   for (const id of Object.keys(view.decklist ?? {})) ids.add(id)
   const cardText = (id: string) => {
     const c = eng.cards[id]

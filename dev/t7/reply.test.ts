@@ -47,11 +47,12 @@ test('decks are checked before a match exists', () => {
 test('trace readers: real traces, with and without tools, and anything unknown', () => {
   assert.deepEqual(readTrace('claude', fixture('claude-clean')), { ok: true })
   assert.deepEqual(readTrace('codex', fixture('codex-clean')), { ok: true })
-  assert.match(readTrace('claude', fixture('claude-tools')).reason!, /used a tool: Read/)
+  assert.match(readTrace('claude', fixture('claude-tools')).reason!, /used a tool: "Read"/)
   assert.match(readTrace('codex', fixture('codex-tools')).reason!, /used a tool/)
   for (const b of ['claude', 'codex'] as const) {
-    for (const odd of ['null', '3', '{}', '{"type":"assistant","message":{"content":[null]}}', '{"type":"item.completed"}']) assert.equal(readTrace(b, odd + '\n' + fixture(b + '-clean')).ok, false, odd)
+    for (const odd of ['null', '3', '{}', '{"type":"assistant","message":{"content":[null]}}', '{"type":"item.completed"}', '{"type":"item.novel","item":{"type":"agent_message"}}', '{"type":"assistant","message":{"content":[{"type":"tool_use","name":{"toString":1}}]}}']) assert.equal(readTrace(b, odd + '\n' + fixture(b + '-clean')).ok, false, odd)
     assert.match(readTrace(b, '').reason!, /incomplete/)
+    assert.match(readTrace(b, fixture(b + '-clean').trimEnd().split('\n').at(-1)!).reason!, /incomplete/)
     assert.match(readTrace(b, fixture(b + '-clean') + 'not json\n').reason!, /unreadable/)
     assert.match(readTrace(b, fixture(b + '-clean') + '{"type":"novel.event"}\n').reason!, /unknown/)
     assert.match(readTrace(b, fixture(b + '-clean').trimEnd().split('\n').slice(0, -1).join('\n')).reason!, /incomplete/)

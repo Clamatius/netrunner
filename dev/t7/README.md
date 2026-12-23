@@ -32,7 +32,7 @@ times in all, and then the game stops.
 
 ## The record
 
-`game.jsonl` is append-only, one JSON object per line:
+`game.jsonl` is append-only, one JSON object per line. This is format 2; other formats are refused.
 
 - `header`: engine commit, seed, both decklists, seats, models, effort, timing.
 - `move`: `n`, `side`, `turn`, `phase`, `window`, `run`, `question`, `focus`, `access`, every option offered, the index chosen, whether it was
@@ -43,7 +43,8 @@ times in all, and then the game stops.
 
 An option has `kind`, `label`, `credits`, `server`, and `card` and `target` with title, zone, server and `ice`. **`ice` counts outward from
 the server, starting at 0.** `run.ice`
-uses the same count and is absent once no ice is left; `run.met` names ice met during an access. These are the facts a NAN writer needs. There is no NAN writer yet.
+uses the same count for the ice last approached or encountered, `run.ahead` is how many pieces are still to pass, and `run.met` names ice met
+during an access. `sub` counts subroutines from 0. `position` counts deck cards from 1, the top. These are the facts a NAN writer needs. There is no NAN writer yet.
 
 The hash covers the choice, the full position and the previous hash, and `replay.ts` compares every other engine fact on the line, so it names the first move that
 differs. A seat's `why` and `notes` cannot be checked that way. `calls/` keeps each prompt,
@@ -57,4 +58,5 @@ answer, receipt and trace.
   rest were abilities that trash cards to install a program.
 - The engine chooses which credits to spend when there is a choice, and its multi-step shortcuts are not offered.
 - Whether trace-seven implements every card correctly is not checked here.
+- The lock against two writers is a SQLite file lock, so keep games on a local disk.
 - If the process dies between a model's answer and the write, that answer is asked for again.

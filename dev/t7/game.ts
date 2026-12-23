@@ -1,5 +1,5 @@
 // Plays one game between two seats and records it.
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Engine } from './engine.ts'
 import { append, dropTornLine, journalPath, lock, outcome, readJournal, Table, type Attempt, type End, type Header, type Move, type Side } from './journal.ts'
@@ -24,7 +24,7 @@ export function newHeader(eng: Engine, o: { seed: string; corpDeck: string; runn
     if (decks[side].side !== side) throw Error(`${name} is on the wrong side: it is a ${decks[side].side} deck`)
   }
   if (!eng.canPair(decks.corp, decks.runner)) throw Error(`${o.corpDeck} and ${o.runnerDeck} cannot be paired`)
-  return { t: 'header', format: 1, engine: eng.sha, seed: o.seed, decks, deckNames: { corp: o.corpDeck, runner: o.runnerDeck },
+  return { t: 'header', format: 2, engine: eng.sha, seed: o.seed, decks, deckNames: { corp: o.corpDeck, runner: o.runnerDeck },
     seats: { corp: o.corp === 'bot' ? 'hard-closed' : o.corp, runner: o.runner === 'bot' ? 'hard-closed' : o.runner },
     ...(o.effort && { effort: o.effort }), timing: o.timing ?? 'able', started: new Date().toISOString(), ...(o.tools && { tools: o.tools }) }
 }
@@ -34,10 +34,9 @@ export async function play(eng: Engine, dir: string, opts: Options): Promise<End
   mkdirSync(dir, { recursive: true })
   const unlock = lock(dir)
   try {
-    if (existsSync(journalPath(dir))) dropTornLine(dir)
-    // Empty when a kill interrupted the first line: there is no game yet.
-    if (!existsSync(journalPath(dir)) || !readFileSync(journalPath(dir)).length) { if (!opts.header) throw Error('No game to resume in ' + dir); append(dir, opts.header) }
-    else if (opts.header) throw Error(`${dir} already holds a game. Use --resume`)
+    if (!existsSync(journalPath(dir))) { if (!opts.header) throw Error('No game to resume in ' + dir); append(dir, opts.header) }
+    else if (opts.header) throw Error(`${dir} already holds a game record. Use --resume, or another --out`)
+    else dropTornLine(dir)
 
     const past = readJournal(dir), header = past.header
     if (header.engine !== eng.sha) throw Error(`This game needs engine ${header.engine}`)

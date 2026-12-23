@@ -63,17 +63,29 @@ test('an old stop line is not the result of a game that went on', async () => {
   const d = dir(), seats = { corp: hashSeat(), runner: hashSeat() }
   await play(eng, d, { header: header('stale'), seats, maxDecisions: 5 })
   assert.equal(replay(eng, d).problem, undefined)
+  const file = join(d, 'game.jsonl'), stopped = readFileSync(file, 'utf8')
+  writeFileSync(file, stopped.replace(/"status":"incomplete"/, '$&,"winner":"corp","condition":"agendas"'))
+  assert.match(replay(eng, d).problem!, /result/)
+  writeFileSync(file, stopped)
   await play(eng, d, { seats, maxDecisions: 9 })
-  const file = join(d, 'game.jsonl'), lines = readFileSync(file, 'utf8').trimEnd().split('\n')
+  const lines = readFileSync(file, 'utf8').trimEnd().split('\n')
   writeFileSync(file, lines.slice(0, -1).join('\n') + '\n')
   assert.match(replay(eng, d).problem!, /no result yet/)
 })
 
-test('a kill during the very first write leaves a directory that can be used', async () => {
-  const d = dir()
-  writeFileSync(join(d, 'game.jsonl'), '{"t":"header","for')
-  assert.ok((await play(eng, d, { header: header('first'), seats: { corp: 'bot', runner: 'bot' } })).winner)
-  assert.equal(replay(eng, d).problem, undefined)
+test('starting a game never changes a record that is already there', async () => {
+  const seats = { corp: 'bot', runner: 'bot' } as const
+  for (const held of ['{"t":"header","for', '{"t":"header"}\n{"t":"end"}']) {
+    const d = dir(), file = join(d, 'game.jsonl')
+    writeFileSync(file, held)
+    await assert.rejects(play(eng, d, { header: header('first'), seats }), /already holds/)
+    assert.equal(readFileSync(file, 'utf8'), held)
+  }
+  const d = dir(); writeFileSync(join(d, 'game.jsonl'), '{"t":"header","for')
+  await assert.rejects(play(eng, d, { seats }), /no complete first line.*delete/i)
+  assert.equal(readFileSync(join(d, 'game.jsonl'), 'utf8'), '{"t":"header","for')
+  writeFileSync(join(d, 'game.jsonl'), '{"t":"header","format":1}\n')
+  await assert.rejects(play(eng, d, { seats }), /format 1.*reads 2/)
 })
 
 test('the bot sees every menu, forced ones too, both live and on resume', async () => {
