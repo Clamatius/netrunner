@@ -64,6 +64,10 @@ test('only a completed answer from the model counts as an answer', () => {
   assert.match(readTrace('claude', j({ type: 'user', message: { content: [{ type: 'text', text: 'x' }] } }, { type: 'result' })).reason!, /incomplete/)
   assert.match(readTrace('codex', j({ type: 'item.started', item: { type: 'agent_message', text: 'x' } }, { type: 'turn.completed' })).reason!, /incomplete/)
   assert.match(readTrace('codex', j({ type: 'item.completed', item: { type: 'agent_message', text: 'x', phase: 'commentary' } }, { type: 'turn.completed' })).reason!, /incomplete/)
+  // askmodel hands over the last message, so that is the one that has to be the answer.
+  const said = (phase: string) => ({ type: 'item.completed', item: { type: 'agent_message', text: 'x', phase } })
+  assert.match(readTrace('codex', j(said('final_answer'), said('commentary'), { type: 'turn.completed' })).reason!, /incomplete/)
+  assert.ok(readTrace('codex', j(said('commentary'), said('final_answer'), { type: 'turn.completed' })).ok)
   assert.match(readTrace('codex', j({ type: 'item.completed', item: { type: 'agent_message' } }, { type: 'turn.completed' })).reason!, /incomplete/)
   assert.match(readTrace('claude', j({ type: 'assistant', message: { content: [{ type: 'text' }] } }, { type: 'result' })).reason!, /incomplete/)
 })
