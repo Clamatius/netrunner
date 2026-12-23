@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { eng, dir, menuSize, ok, hashSeat, header } from './testkit.ts'
+import { eng, dir, menuSize, ok, hashSeat, header, rng } from './testkit.ts'
 import { play, type Seat } from './game.ts'
-import { readJournal } from './journal.ts'
+import { readJournal, Table } from './journal.ts'
+import { describeOptions } from './prompt.ts'
 
 test('notes and reasons never reach the other seat', async () => {
   const seen: Record<string, string[]> = { corp: [], runner: [] }
@@ -48,9 +49,16 @@ test('every prompt says whose turn it is, the window and the run; access shows c
   assert.ok(priced > 0 && runs > 0)
 })
 
-test('the Corp is asked between Runner clicks', async () => {
-  let asked = 0
-  const corp: Seat = { name: 'c', ask: async (p, at) => { if (/your opponent's turn/.test(p) && !/Run in progress/.test(p) && /^\d+\. Rez /m.test(p)) asked++; return hashSeat().ask(p, at) } }
-  for (let i = 0; i < 5 && !asked; i++) await play(eng, dir(), { header: header('rez' + i), seats: { corp, runner: hashSeat() } })
-  assert.ok(asked > 0)
+test('the Corp is asked between Runner clicks', () => {
+  // Moves come from a seed, not from the prompt, so rewording a prompt cannot change which games are played.
+  const asked = { able: 0, smart: 0 }
+  for (const timing of ['able', 'smart'] as const) for (let g = 0; g < 10; g++) {
+    const r = rng(g + 1), table = new Table(eng, header('rez' + g, { timing }))
+    while (!table.m.winner && table.n < 600) {
+      const v = table.view(), o = describeOptions(eng, v)
+      if (v.side === 'corp' && v.active === 'runner' && !v.run && o.some(x => x.option.kind === 'rez')) asked[timing]++
+      table.apply(v, Math.floor(r() * v.actions.length))
+    }
+  }
+  assert.ok(asked.able > 0 && asked.able > 2 * asked.smart, JSON.stringify(asked))
 })
