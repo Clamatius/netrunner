@@ -36,14 +36,17 @@ times in all, and then the game stops.
 
 - `header`: engine commit, seed, both decklists, seats, models, effort, timing.
 - `move`: `n`, `side`, `turn`, `phase`, `window`, `run`, `question`, `focus`, `access`, every option offered, the index chosen, whether it was
-  `forced` (the only option), `why`, `notes`, what the engine says was `played`, the log lines it caused (all cards visible) and a hash.
+  `forced` (the only option), `why`, `notes`, what the engine says was `played`, the log lines it caused and a hash. The log does
+  not name drawn cards or facedown installs; an install's card is in the chosen option, and drawn cards need a replay.
 - `attempt`: a reply that was not used, and why.
 - `end`: result, or why it stopped. A resumed game has more than one; the last counts.
 
 An option has `kind`, `label`, `credits`, `server`, and `card` and `target` with title, zone, server and `ice`. **`ice` counts outward from
-the server, starting at 0.** These are the facts a NAN writer needs. There is no NAN writer yet.
+the server, starting at 0.** `run.ice`
+uses the same count and is absent once no ice is left; `run.met` names ice met during an access. These are the facts a NAN writer needs. There is no NAN writer yet.
 
-The hash covers the choice, the full position and the previous hash, so `replay.ts` names the first move that differs. `calls/` keeps each prompt,
+The hash covers the choice, the full position and the previous hash, and `replay.ts` compares every other engine fact on the line, so it names the first move that
+differs. A seat's `why` and `notes` cannot be checked that way. `calls/` keeps each prompt,
 answer, receipt and trace.
 
 ## Limits

@@ -1,8 +1,8 @@
 // Plays one game between two seats and records it.
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Engine } from './engine.ts'
-import { append, dropTornLine, journalPath, lock, readJournal, Table, type Attempt, type End, type Header, type Side } from './journal.ts'
+import { append, dropTornLine, journalPath, lock, outcome, readJournal, Table, type Attempt, type End, type Header, type Move, type Side } from './journal.ts'
 import { buildPrompt, NOTES_LIMIT } from './prompt.ts'
 import { parseReply } from './reply.ts'
 
@@ -34,22 +34,20 @@ export async function play(eng: Engine, dir: string, opts: Options): Promise<End
   mkdirSync(dir, { recursive: true })
   const unlock = lock(dir)
   try {
-    const fresh = !existsSync(journalPath(dir))
-    if (fresh) { if (!opts.header) throw Error('No game to resume in ' + dir); append(dir, opts.header) }
+    if (existsSync(journalPath(dir))) dropTornLine(dir)
+    // Empty when a kill interrupted the first line: there is no game yet.
+    if (!existsSync(journalPath(dir)) || !readFileSync(journalPath(dir)).length) { if (!opts.header) throw Error('No game to resume in ' + dir); append(dir, opts.header) }
     else if (opts.header) throw Error(`${dir} already holds a game. Use --resume`)
-    else dropTornLine(dir)
 
     const past = readJournal(dir), header = past.header
     if (header.engine !== eng.sha) throw Error(`This game needs engine ${header.engine}`)
     if (past.end?.status === 'finished') return past.end
     const table = new Table(eng, header), memory = { corp: {}, runner: {} }
     const mind = { corp: { notes: '', cut: false }, runner: { notes: '', cut: false } }
-    const count = () => ({ corp: 0, runner: 0 })
-    const decisions = count(), attempts = count(), rejected = count()
-    const failed = (a: Attempt) => { attempts[a.side]++; if (a.reason === 'rejected') rejected[a.side]++ }
-    past.attempts.forEach(failed)
+    const moves: Pick<Move, 'side' | 'forced'>[] = [...past.moves], attempts: Pick<Attempt, 'side' | 'reason'>[] = [...past.attempts]
+    let asked = moves.filter(m => !m.forced).length
     // Called before the move is applied: what the seat's own move causes is news for its next decision.
-    const settle = (side: Side, forced: boolean) => { if (!forced) { decisions[side]++; table.seen[side].unread = 0 } }
+    const settle = (side: Side, forced: boolean) => { if (!forced) table.seen[side].unread = 0 }
 
     for (const move of past.moves) {
       // The bot also remembers menus with one option, so it sees every one again.
@@ -60,17 +58,17 @@ export async function play(eng: Engine, dir: string, opts: Options): Promise<End
       if (move.notes !== undefined) mind[move.side] = { notes: move.notes, cut: !!move.notesCut }
     }
 
-    const stop = (status: End['status'], reason?: string): End => {
-      const m = table.m, omni = m.project('omni')
-      const end: End = { t: 'end', status, ...(m.winner && { winner: m.winner, condition: m.winCondition }), reason: reason ?? m.reason, moves: table.n, decisions, attempts, rejected,
-        turn: m.turn, points: { corp: omni.corp.points, runner: omni.runner.points }, hash: table.hash }
+    const stop = (reason?: string): End => {
+      const end: End = { t: 'end', ...outcome(table, moves, attempts), ...(reason && { reason }) }
       append(dir, end)
       return end
     }
 
-    const began = Date.now()
+    const began = Date.now(), outOfTime = () => Date.now() - began > maxMinutes * 60000
     while (!table.m.winner) {
       const view = table.view(), side: Side = view.side, seat = seats[side], options = view.actions.length, forced = options === 1
+      if (!forced && asked >= maxDecisions) return stop(`stopped after ${maxDecisions} decisions`)
+      if (outOfTime()) return stop(`stopped after ${maxMinutes} minutes`)
       let choice = 0, extra: object = {}
       if (seat === 'bot') {
         // Asked once per menu: every call updates its memory.
@@ -79,11 +77,10 @@ export async function play(eng: Engine, dir: string, opts: Options): Promise<End
         if (choice < 0) throw Error(`The bot chose something that is not on the menu at move ${table.n + 1}`)
       }
       else if (!forced) {
-        if (decisions.corp + decisions.runner >= maxDecisions) return stop('incomplete', `stopped after ${maxDecisions} decisions`)
         const start = Date.now()
         let error: string | undefined, asks = 0, failures = 0
         for (let attempt = 1; ; attempt++) {
-          if (Date.now() - began > maxMinutes * 60000) return stop('incomplete', `stopped after ${maxMinutes} minutes`)
+          if (outOfTime()) return stop(`stopped after ${maxMinutes} minutes`)
           const { log, unread } = table.seen[side], { notes, cut } = mind[side]
           const reply = await seat.ask(buildPrompt(eng, { view, log, unread, notes, notesCut: cut, error }), { n: table.n + 1, side, attempt })
           const parsed = reply.kind === 'answer' ? parseReply(reply.text, options) : undefined
@@ -94,21 +91,22 @@ export async function play(eng: Engine, dir: string, opts: Options): Promise<End
             break
           }
           const line: Attempt = { t: 'attempt', n: table.n + 1, side, reason: parsed ? 'reply' : reply.kind as 'rejected' | 'failed', detail: parsed?.error ?? (reply as { reason: string }).reason, meta: reply.meta }
-          append(dir, line); failed(line)
+          append(dir, line); attempts.push(line)
           if (line.reason === 'failed') {
-            if (failures === retryDelays.length) return stop('incomplete', `${side} seat failed: ${line.detail}`)
+            if (failures === retryDelays.length) return stop(`${side} seat failed: ${line.detail}`)
             await sleep(retryDelays[failures++])
           } else {
             error = line.reason === 'reply' ? line.detail : 'Do not use any tools. Everything you may know is in this message.'
-            if (++asks === ASKS) return stop('incomplete', `${side} seat gave no usable reply: ${line.detail}`)
+            if (++asks === ASKS) return stop(`${side} seat gave no usable reply: ${line.detail}`)
           }
         }
       }
       settle(side, forced)
       const facts = table.facts(view), { played, log } = table.apply(view, choice)
-      append(dir, { t: 'move', ...facts, choice, forced, ...extra, played, log, hash: table.hash })
+      append(dir, { t: 'move', ...facts, choice, ...extra, played, log, hash: table.hash })
+      moves.push({ side, forced }); if (!forced) asked++
       opts.onMove?.(`${facts.n} t${facts.turn} ${side}: ${facts.options[choice].label}${facts.options[choice].card?.title ? ` (${facts.options[choice].card!.title})` : ''}`)
     }
-    return stop('finished')
+    return stop()
   } finally { unlock() }
 }

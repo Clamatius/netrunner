@@ -20,3 +20,12 @@ export const hashSeat = (prompts?: string[], notes = true): Seat => ({ name: 'fa
 export const header = (seed = 's', over = {}) => newHeader(eng, { seed, corpDeck: 'built', runnerDeck: 'docklands', corp: 'fake', runner: 'fake', ...over })
 export const fast = { retryDelays: [0, 0, 0] }
 
+// Deck pairs spread across the whole library.
+export function pairs(count: number): [string, string][] {
+  const names = Object.keys(eng.library), corps = names.filter(n => eng.library[n].side === 'corp'), out: [string, string][] = []
+  for (let i = 0; i < count; i++) {
+    const c = corps[Math.floor(i * corps.length / count)], fits = names.filter(n => eng.library[n].side === 'runner' && eng.canPair(eng.library[c], eng.library[n]))
+    if (fits.length) out.push([c, fits[i * 7 % fits.length]])
+  }
+  return out
+}

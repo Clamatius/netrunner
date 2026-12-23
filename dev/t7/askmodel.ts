@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { Reply, Seat } from './game.ts'
 
-const ASKMODEL = process.env.ASKMODEL ?? 'askmodel'
+const askmodel = () => process.env.ASKMODEL ?? 'askmodel'
 type Backend = 'claude' | 'codex'
 
 // askmodel cannot switch a seat's tools off, so a reply counts only if its trace shows that none was used.
@@ -16,11 +16,12 @@ export function readTrace(backend: Backend, text: string): { ok: boolean; reason
   for (const line of text.split('\n').filter(Boolean)) {
     let e: any
     try { e = JSON.parse(line) } catch { return no('trace unreadable') }
+    if (typeof e?.type !== 'string') return no('trace unreadable')
     if (backend === 'claude') {
       if (e.type === 'result') done = true
       else if (e.type === 'assistant' || e.type === 'user') {
         for (const c of Array.isArray(e.message?.content) ? e.message.content : [{ type: 'missing content' }])
-          if (!['text', 'thinking', 'redacted_thinking'].includes(c.type)) return no(`used a tool: ${c.name ?? c.type}`)
+          if (!['text', 'thinking', 'redacted_thinking'].includes(c?.type)) return no(`used a tool: ${c?.name ?? c?.type}`)
       } else if (!['system', 'rate_limit_event'].includes(e.type)) return no(`trace has an unknown event: ${e.type}`)
     } else {
       if (e.type === 'turn.completed') done = true
@@ -52,14 +53,13 @@ function callRoot() {
 }
 
 export function resolveSeat(name: string): { backend: Backend; model: string } {
-  const [backend, model] = execFileSync(ASKMODEL, ['--resolve', name]).toString().trim().split('\t')
+  const [backend, model] = execFileSync(askmodel(), ['--resolve', name]).toString().trim().split('\t')
   if (backend !== 'claude' && backend !== 'codex') throw Error(`${name} runs on ${backend}. Only claude and codex seats are supported`)
   return { backend, model }
 }
 
 export function askmodelSeat(name: string, dir: string, o: { effort?: string; timeout?: number; backend: Backend; model: string }): Seat & { close: () => void } {
   const { backend, model, timeout = 180 } = o
-  checkOutDir(dir)
   const calls = join(dir, 'calls'), root = callRoot()
   mkdirSync(calls, { recursive: true })
   return {
@@ -71,7 +71,7 @@ export function askmodelSeat(name: string, dir: string, o: { effort?: string; ti
       const box = mkdtempSync(join(root, 'call-')), cwd = join(box, 'cwd'), tmp = join(box, 'tmp')
       mkdirSync(cwd); mkdirSync(tmp)
       const args = [name, '--backend', backend, ...(o.effort ? ['--effort', o.effort] : []), '--timeout', String(timeout), '--prompt-file', join(base, 'prompt.md'), '-o', out]
-      const problem = await new Promise<string | undefined>(done => execFile(ASKMODEL, args,
+      const problem = await new Promise<string | undefined>(done => execFile(askmodel(), args,
         { cwd, env: { ...process.env, TMPDIR: tmp + '/' }, timeout: (timeout + 60) * 1000, maxBuffer: 2 ** 26 },
         (e, stdout, stderr) => done(e ? `${e.message.split('\n')[0]} ${String(stderr || stdout).trim().slice(-300)}` : undefined)))
       rmSync(box, { recursive: true, force: true })

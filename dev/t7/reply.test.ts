@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { eng, dir, fixture, ok, hashSeat, header, fast } from './testkit.ts'
 import { play, type Seat, type Reply } from './game.ts'
 import { readJournal } from './journal.ts'
-import { readTrace, checkOutDir } from './askmodel.ts'
+import { askmodelSeat, readTrace, checkOutDir } from './askmodel.ts'
 import { parseReply } from './reply.ts'
 
 test('bad replies are asked again, then stop the game without a move being made', async () => {
@@ -49,6 +50,7 @@ test('trace readers: real traces, with and without tools, and anything unknown',
   assert.match(readTrace('claude', fixture('claude-tools')).reason!, /used a tool: Read/)
   assert.match(readTrace('codex', fixture('codex-tools')).reason!, /used a tool/)
   for (const b of ['claude', 'codex'] as const) {
+    for (const odd of ['null', '3', '{}', '{"type":"assistant","message":{"content":[null]}}', '{"type":"item.completed"}']) assert.equal(readTrace(b, odd + '\n' + fixture(b + '-clean')).ok, false, odd)
     assert.match(readTrace(b, '').reason!, /incomplete/)
     assert.match(readTrace(b, fixture(b + '-clean') + 'not json\n').reason!, /unreadable/)
     assert.match(readTrace(b, fixture(b + '-clean') + '{"type":"novel.event"}\n').reason!, /unknown/)
@@ -59,11 +61,42 @@ test('trace readers: real traces, with and without tools, and anything unknown',
 test('a model game may not live where a seat can write', () => {
   assert.throws(() => checkOutDir(join(tmpdir(), 'x')), /temp/)
   assert.throws(() => checkOutDir('/tmp/x'), /temp/)
-  assert.doesNotThrow(() => checkOutDir(join(homedir(), 'games', 'x')))
+  assert.doesNotThrow(() => checkOutDir('/usr/local/t7-games/x'))
 })
 
 test('replies parse with or without a fence', () => {
   assert.equal(parseReply('```json\n{"choice": 2, "why": "a {b}"}\n```', 3).choice, 1)
   assert.equal(parseReply('Sure.\n{"choice":1,"why":"x"}', 3).choice, 0)
   assert.match(parseReply('{"choice":"2"}', 3).error!, /whole number/)
+})
+
+test('a seat accepts a reply only from the backend and model it asked for, in its own scratch directories', async t => {
+  const box = dir(), fake = join(box, 'askmodel'), old = process.env.ASKMODEL
+  t.after(() => { if (old === undefined) delete process.env.ASKMODEL; else process.env.ASKMODEL = old })
+  process.env.ASKMODEL = fake
+  const out = dir()
+  const run = async (receipt: object, trace: string, exit = 0) => {
+    writeFileSync(fake, `#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" = -o ] && o="$2"; shift; done
+echo '{"choice":1,"why":"x"}' > "$o"
+pwd > "${box}/cwd"; echo "$TMPDIR" > "${box}/tmp"
+cat > "$o.receipt" <<'X'
+${JSON.stringify(receipt)}
+X
+cat > "$o.trace.jsonl" <<'X'
+${trace}
+X
+exit ${exit}
+`, { mode: 0o755 })
+    const seat = askmodelSeat('sol', out, { backend: 'codex', model: 'gpt' })
+    try { return await seat.ask('hello', { n: 1, side: 'corp', attempt: 1 }) } finally { seat.close() }
+  }
+  const good = { ok: true, backend: 'codex', model: 'gpt' }, clean = fixture('codex-clean').trimEnd()
+  assert.equal((await run(good, clean)).kind, 'answer')
+  const cwd = readFileSync(join(box, 'cwd'), 'utf8').trim(), tmp = readFileSync(join(box, 'tmp'), 'utf8').trim()
+  assert.match(cwd, /t7-calls-.*cwd$/); assert.match(tmp, /t7-calls-.*tmp\/$/); assert.ok(!existsSync(cwd) && !existsSync(tmp))
+  assert.match((await run({ ...good, model: 'other' }, clean) as any).reason, /ran on codex\/other/)
+  assert.match((await run({ ...good, backend: 'devin' }, clean) as any).reason, /ran on devin/)
+  assert.equal((await run({ ...good, ok: false, reason: 'quota' }, clean, 1)).kind, 'failed')
+  assert.match((await run({ ...good, ok: false }, fixture('codex-tools').trimEnd(), 1) as any).reason, /used a tool/)
 })

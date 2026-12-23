@@ -25,7 +25,7 @@ async function main() {
   const eng = await loadEngine(old?.engine)
   const names: Record<Side, string> = old ? { ...old.seats } : { corp: need('corp'), runner: need('runner') }
   const models: Record<string, ReturnType<typeof resolveSeat>> = {}
-  for (const s of ['corp', 'runner'] as Side[]) if (!['bot', 'hard-closed'].includes(names[s])) {
+  for (const s of ['corp', 'runner'] as Side[]) if (names[s] !== 'bot' && !(old && names[s] === 'hard-closed')) {
     checkOutDir(dir); models[s] = resolveSeat(names[s])
     // A bare name follows the newest model, which must not change under a game in progress.
     const was = (old?.tools as any)?.[s]?.model
@@ -38,7 +38,7 @@ async function main() {
     const end = await play(eng, dir, { header, seats: { corp: seat('corp'), runner: seat('runner') }, maxMinutes: number('max-minutes'), maxDecisions: number('max-decisions'), onMove: l => console.log(l) })
     writeFileSync(resolve(dir, 'game.md'), transcript(readJournal(dir)))
     console.log(JSON.stringify(end))
-    if (end.status !== 'finished') { console.error(`Stopped: ${end.reason}. Continue with: node dev/t7/match.ts --resume ${dir}`); process.exitCode = 2 }
+    if (end.status !== 'finished') { console.error(`Stopped: ${end.reason}. Continue with: node dev/t7/match.ts --resume ${dir}${/ decisions$/.test(end.reason!) ? ' --max-decisions <a larger number>' : ''}`); process.exitCode = 2 }
   } finally { made.forEach(m => m.close()) }
 }
 main().catch(e => { console.error(e.message); process.exitCode = 1 })

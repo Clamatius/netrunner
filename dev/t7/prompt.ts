@@ -9,7 +9,7 @@ const LOG_TAIL = 40
 
 // `ice` counts outward from the server, starting at 0, as NAN does.
 export type Place = { uid: string; id?: string; title?: string; zone: string; server?: string; ice?: number; host?: string }
-export type Option = { kind: string; label: string; server?: string; card?: Place; target?: Place; credits?: number; mode?: unknown }
+export type Option = { kind: string; label: string; server?: string; card?: Place; target?: Place; credits?: number; mode?: unknown; sub?: number; position?: number }
 
 const serverName = (view: any, id: string) => id === 'new' ? 'a new remote' : view.servers.find((s: any) => s.id === id)?.label ?? id
 
@@ -56,11 +56,12 @@ export function describeOptions(eng: Engine, view: any): { text: string; option:
     const server = a.server ?? a.fixedServer
     const credits = a.creditCost ?? a.installCost ?? undefined
     const option: Option = { kind: a.kind, label: a.label, ...(server && { server: serverName(view, server) }), ...(card && { card }), ...(target && { target }),
-      ...(credits !== undefined && { credits }), ...(a.mode !== undefined && { mode: a.mode }) }
+      ...(credits !== undefined && { credits }), ...(a.mode !== undefined && { mode: a.mode }),
+      ...(a.subIndex !== undefined && { sub: a.subIndex }), ...(a.deckPosition !== undefined && { position: a.deckPosition }) }
     const extra = [card && where(card), target && 'target: ' + where(target), option.server && !a.label.includes(option.server) && 'server: ' + option.server,
       credits !== undefined && !a.label.includes('₡') && `costs ${credits}₡`,
       a.terms && [a.terms.cost, a.terms.effect, a.terms.detail].filter(Boolean).map(eng.english).filter((t: string) => !a.label.includes(t)).join(' → '),
-      a.playWarning].filter(Boolean)
+      a.subIndex !== undefined && `subroutine ${a.subIndex + 1}`, a.deckPosition !== undefined && `position ${a.deckPosition} from the top`, a.playWarning].filter(Boolean)
     return { option, text: a.label + (extra.length ? ` [${extra.join('; ')}]` : '') }
   })
 }
@@ -85,9 +86,9 @@ function situation(eng: Engine, view: any) {
   const r = view.run
   if (r) {
     const s = view.servers.find((x: any) => x.id === r.server), at = r.position ? s?.ice[r.position - 1] : undefined
-    out.push(`Run in progress on ${s?.label ?? r.server}, ${at ? `at ice ${r.position - 1} of ${s.ice.length} (0 is closest to the server): ${face(eng, at)}` : 'no ice left to pass'}.${r.credits ? ` Run credits: ${r.credits}.` : ''}`)
+    out.push(`Run in progress on ${s?.label ?? r.server}, ${r.temporaryIce ? `encountering ${face(eng, r.temporaryIce)}` : at ? `at ice ${r.position - 1} of ${s.ice.length} (0 is closest to the server): ${face(eng, at)}` : 'no ice left to pass'}.${r.credits ? ` Run credits: ${r.credits}.` : ''}`)
   }
-  if (view.accessing) out.push(`You are accessing ${view.focus?.id ? eng.cards[view.focus.id].title : 'a card'} (${view.accessing.index} of ${view.accessing.total}) from ${serverName(view, view.accessing.from)}.`)
+  if (view.accessing) out.push(`You are accessing ${view.focus?.id ? eng.cards[view.focus.id].title : 'a card'} (${view.accessing.index}${view.accessing.total ? ` of ${view.accessing.total}` : ''}) from ${serverName(view, view.accessing.from)}.`)
   else if (view.focus?.id) out.push(`This decision is about ${eng.cards[view.focus.id].title}.`)
   if (view.prompt) out.push(`Question: ${view.prompt}`)
   for (const k of ['traceBid', 'psiBid', 'incomingDamage']) if (view[k]) out.push(`${k}: ${JSON.stringify(view[k])}`)
@@ -109,7 +110,7 @@ export function buildPrompt(eng: Engine, { view, log, unread, notes, notesCut, e
   const known = view[them].hand.filter((f: any) => f.id)
   const ids = new Set<string>()
   const collect = (x: any) => { if (x && typeof x === 'object') { for (const id of [x.id, x.seenId]) if (typeof id === 'string' && eng.cards[id]) ids.add(id); Object.values(x).forEach(collect) } }
-  collect([view.corp, view.runner, view.rig, view.servers, view.focus, view.actions])
+  collect([view.corp, view.runner, view.rig, view.servers, view.run?.temporaryIce, view.focus, view.actions])
   for (const id of Object.keys(view.decklist ?? {})) ids.add(id)
   const cardText = (id: string) => {
     const c = eng.cards[id]

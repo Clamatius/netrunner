@@ -1,10 +1,12 @@
 // A readable account of a game, from its record alone.
-import type { readJournal } from './journal.ts'
+import type { End, readJournal } from './journal.ts'
+
+export const result = (e: End) => e.status !== 'finished' ? `unfinished: ${e.reason}` : `${e.winner === 'draw' ? 'a draw' : `${e.winner} wins`} by ${e.condition}, ${e.points.corp}-${e.points.runner} (Corp-Runner), turn ${e.turn}`
 
 export function transcript({ header, moves, end }: ReturnType<typeof readJournal>) {
   const out = [`# ${header.seats.corp} (Corp, ${header.deckNames.corp}) vs ${header.seats.runner} (Runner, ${header.deckNames.runner})`, '',
     `Seed ${header.seed}. Engine ${header.engine.slice(0, 9)}. Timing ${header.timing}.${header.effort ? ` Effort ${header.effort}.` : ''}`]
-  if (end) out.push('', end.status === 'finished' ? `**${end.winner} wins** by ${end.condition}, ${end.points.corp}-${end.points.runner} (Corp-Runner), turn ${end.turn}.` : `**Unfinished**: ${end.reason}.`,
+  if (end) out.push('', `**${result(end)}**`,
     '', `Decisions: Corp ${end.decisions.corp}, Runner ${end.decisions.runner}. Failed attempts: ${end.attempts.corp}, ${end.attempts.runner}. Replies thrown away for tool use or an unreadable trace: ${end.rejected.corp}, ${end.rejected.runner}.`)
   let turn = ''
   for (const m of moves) {
